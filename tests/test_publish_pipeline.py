@@ -266,6 +266,33 @@ def test_plan_publish_updates_when_content_changed(tmp_path: Path) -> None:
     assert plan[0].action == "update"
 
 
+def test_plan_publish_updates_when_only_attachment_changed(tmp_path: Path) -> None:
+    """A changed attachment republishes its page even when the XHTML is unchanged."""
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    deck = docs / "deck.pdf"
+    deck.write_bytes(b"version 1")
+    md = docs / "page.md"
+    md.write_text("# Page\n\n[Deck](deck.pdf)\n", encoding="utf-8")
+
+    node = _page_node("Page", md)
+    config = _make_config(docs)
+    conf_config = _make_conf_config()
+    client = MagicMock()
+    client.find_page.return_value = {"id": "77", "version": {"number": 2}}
+
+    client.get_content_hash.return_value = None
+    published, _ = plan_publish([node], client, config, conf_config, space_id="42")
+    client.get_content_hash.return_value = published[0].content_hash
+
+    unchanged, _ = plan_publish([node], client, config, conf_config, space_id="42")
+    deck.write_bytes(b"version 2")
+    changed, _ = plan_publish([node], client, config, conf_config, space_id="42")
+
+    assert unchanged[0].action == "skip"
+    assert changed[0].action == "update"
+
+
 # ── plan_publish: section index ───────────────────────────────────────────────
 
 
@@ -712,8 +739,8 @@ class TestExecutePublish:
         assert report.assets_uploaded == 2
         assert client.upload_attachment.call_count == 2
 
-    def test_assets_skipped_when_not_newer_than_confluence(self, tmp_path: Path) -> None:
-        """Assets whose mtime <= Confluence createdAt must be skipped."""
+    def test_assets_skipped_when_content_matches_stored_hash(self, tmp_path: Path) -> None:
+        """An attachment already on the page with the same content hash is not re-uploaded."""
         from mkdocs_to_confluence.publisher.executor import execute_publish
 
         docs_dir = tmp_path / "docs"
@@ -721,13 +748,9 @@ class TestExecutePublish:
         img = docs_dir / "img.png"
         img.write_bytes(b"PNG")
 
-        # Simulate Confluence having the file, with a timestamp in the future.
-        future_ts = "2099-01-01T00:00:00Z"
-        att_name = "img.png"
         client = _make_execute_client()
-        client.list_attachments.return_value = {
-            att_name: {"version": {"createdAt": future_ts}}
-        }
+        client.list_attachments.return_value = {"img.png": {"id": "att-1"}}
+        client.get_attachment_hashes.return_value = {"img.png": hashlib.sha256(b"PNG").hexdigest()}
 
         page_node = _make_page_node("Page", tmp_path, docs_dir)
         plan = [
@@ -740,8 +763,8 @@ class TestExecutePublish:
         assert report.assets_uploaded == 0
         client.upload_attachment.assert_not_called()
 
-    def test_assets_uploaded_when_newer_than_confluence(self, tmp_path: Path) -> None:
-        """Assets whose mtime > Confluence createdAt must be uploaded."""
+    def test_assets_uploaded_when_content_differs_from_stored_hash(self, tmp_path: Path) -> None:
+        """A changed attachment is uploaded and its new content hash stored."""
         from mkdocs_to_confluence.publisher.executor import execute_publish
 
         docs_dir = tmp_path / "docs"
@@ -749,13 +772,9 @@ class TestExecutePublish:
         img = docs_dir / "img.png"
         img.write_bytes(b"PNG")
 
-        # Simulate Confluence having an old version of the file.
-        old_ts = "2000-01-01T00:00:00Z"
-        att_name = "img.png"
         client = _make_execute_client()
-        client.list_attachments.return_value = {
-            att_name: {"version": {"createdAt": old_ts}}
-        }
+        client.list_attachments.return_value = {"img.png": {"id": "att-1"}}
+        client.get_attachment_hashes.return_value = {"img.png": "hash-of-old-content"}
 
         page_node = _make_page_node("Page", tmp_path, docs_dir)
         plan = [
@@ -766,6 +785,33 @@ class TestExecutePublish:
 
         assert report.assets_uploaded == 1
         assert report.assets_skipped == 0
+        client.upload_attachment.assert_called_once()
+        page_id = client.upload_attachment.call_args.args[0]
+        client.set_attachment_hashes.assert_called_once_with(
+            page_id, {"img.png": hashlib.sha256(b"PNG").hexdigest()}
+        )
+
+    def test_assets_uploaded_when_missing_from_page_despite_stored_hash(self, tmp_path: Path) -> None:
+        """An attachment deleted in Confluence is uploaded again."""
+        from mkdocs_to_confluence.publisher.executor import execute_publish
+
+        docs_dir = tmp_path / "docs"
+        docs_dir.mkdir(exist_ok=True)
+        img = docs_dir / "img.png"
+        img.write_bytes(b"PNG")
+
+        client = _make_execute_client()
+        client.list_attachments.return_value = {}
+        client.get_attachment_hashes.return_value = {"img.png": hashlib.sha256(b"PNG").hexdigest()}
+
+        page_node = _make_page_node("Page", tmp_path, docs_dir)
+        plan = [
+            PageAction(node=page_node, title="Page", action="create",
+                       parent_id="ROOT", xhtml="<p/>", attachments=[img]),
+        ]
+        report = execute_publish(plan, client, space_id="~42", docs_dir=docs_dir, root_page_id="ROOT")
+
+        assert report.assets_uploaded == 1
         client.upload_attachment.assert_called_once()
 
     def test_report_captures_page_error(self, tmp_path: Path) -> None:
@@ -1940,6 +1986,31 @@ class TestExecutePublishHelpers:
                              docs_dir=tmp_path, report=report)
 
         client.set_content_hash.assert_not_called()
+
+    def test_post_content_hash_not_stored_when_attachment_upload_fails(self, tmp_path: Path) -> None:
+        """A failed upload leaves the page hash unstored, so the next run retries it."""
+        from mkdocs_to_confluence.publisher.models import PublishReport
+
+        docs_dir = tmp_path / "docs"
+        docs_dir.mkdir()
+        img = docs_dir / "pic.png"
+        img.write_bytes(b"PNG")
+
+        node = _make_section_node("P", [])
+        action = PageAction(node=node, title="P", action="update",
+                            parent_id="ROOT", page_id="pid-9",
+                            attachments=[img], content_hash="abc789")
+        client = MagicMock()
+        client.list_attachments.return_value = {}
+        client.get_attachment_hashes.return_value = {}
+        client.upload_attachment.side_effect = RuntimeError("upload failed")
+        report = PublishReport()
+
+        _post_process_action(action, client, full_width=False,
+                             docs_dir=docs_dir, report=report)
+
+        client.set_content_hash.assert_not_called()
+        assert report.errors == [("P / pic.png", "upload failed")]
 
     def test_post_attachments_uploaded_and_counted(self, tmp_path: Path) -> None:
         """action.attachments set → _upload_assets called, report.assets_uploaded incremented."""

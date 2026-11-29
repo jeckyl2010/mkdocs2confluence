@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,6 +11,7 @@ import yaml
 from mkdocs_to_confluence.compiler.page import compile_page
 from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.preprocess.frontmatter import _FRONT_MATTER_RE
+from mkdocs_to_confluence.publisher.digest import page_content_hash
 from mkdocs_to_confluence.publisher.executor import upload_assets
 
 if TYPE_CHECKING:
@@ -74,10 +74,14 @@ def publish_changelog(
 
     result = compile_page(node, config, link_map or {}, quiet=quiet)
 
-    xhtml_hash = hashlib.sha256(result.xhtml.encode()).hexdigest()
+    content_hash = page_content_hash(result.xhtml, result.attachments, config.docs_dir)
     existing = client.find_page(space_id, title)
 
-    if existing is not None and client.get_content_hash(str(existing["id"])) == xhtml_hash:
+    if (
+        existing is not None
+        and content_hash is not None
+        and client.get_content_hash(str(existing["id"])) == content_hash
+    ):
         if not quiet:
             print(f"  unchanged  '{title}'  (changelog)")
         return
@@ -102,15 +106,22 @@ def publish_changelog(
         if not quiet:
             print(f"  updated    '{title}'  (changelog)")
 
+    asset_errors: list[tuple[str, str]] = []
     if result.attachments:
-        upload_assets(page_id, result.attachments, config.docs_dir, client, quiet=quiet)
+        _, _, asset_errors = upload_assets(
+            page_id, result.attachments, config.docs_dir, client, quiet=quiet
+        )
+    for name, msg in asset_errors:
+        print(f"  [warn] changelog: could not upload {name}: {msg}", file=sys.stderr)
 
     # content hash is an internal optimization; if it fails the next run just
-    # re-publishes, so a failure is self-healing and stays silent.
-    try:
-        client.set_content_hash(page_id, xhtml_hash)
-    except Exception:
-        pass  # non-fatal
+    # re-publishes, so a failure is self-healing and stays silent. After a failed
+    # upload it is not stored, so the next run retries the attachment.
+    if content_hash is not None and not asset_errors:
+        try:
+            client.set_content_hash(page_id, content_hash)
+        except Exception:
+            pass  # non-fatal
 
     # labels / full-width / status are user-configured presentation. They must
     # never fail an already-saved page (catch broadly so a transient network

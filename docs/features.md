@@ -139,7 +139,7 @@ On every full `mk2conf publish` run the changelog file is compiled and published
 | Aspect | Detail |
 |---|---|
 | Placement | Top-level page, not nested within the nav hierarchy |
-| Skip-unchanged | SHA-256 hash checked — unchanged content produces no API call and no Confluence notification |
+| Skip-unchanged | SHA-256 hash of page content and attachments checked — unchanged content produces no API call and no Confluence notification; only attachments whose content changed are uploaded |
 | `--prune` | Never deleted — the page is pinned, not nav-derived |
 | Partial runs | Skipped with `--page` / `--section` (consistent with existing partial-run behaviour) |
 | `--dry-run` | Listed alongside other pages in the plan output |

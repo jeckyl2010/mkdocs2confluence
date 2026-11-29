@@ -189,10 +189,35 @@ def test_publish_changelog_uploads_attachments(tmp_path: Path) -> None:
         patch("mkdocs_to_confluence.publisher.changelog.upload_assets") as mock_upload,
     ):
         mock_compile.return_value = CompileResult(xhtml="xhtml", attachments=[attachment])
+        mock_upload.return_value = (1, 0, [])
         client = _make_client(existing_id=None)
         publish_changelog(config, conf, client, "space-1", space_key="TECH", quiet=True)
 
     mock_upload.assert_called_once_with("999", [attachment], docs, client, quiet=True)
+
+
+def test_publish_changelog_does_not_store_hash_when_attachment_upload_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "CHANGELOG.md").write_text("## 2026-05-25\n\nContent.\n", encoding="utf-8")
+    attachment = docs / "img.png"
+    attachment.write_bytes(b"\x89PNG")
+    conf = _conf()
+    config = _config(tmp_path)
+
+    with (
+        patch("mkdocs_to_confluence.publisher.changelog.compile_page") as mock_compile,
+        patch("mkdocs_to_confluence.publisher.changelog.upload_assets") as mock_upload,
+    ):
+        mock_compile.return_value = CompileResult(xhtml="xhtml", attachments=[attachment])
+        mock_upload.return_value = (0, 0, [("img.png", "upload failed")])
+        client = _make_client(existing_id=None)
+        publish_changelog(config, conf, client, "space-1", space_key="TECH", quiet=True)
+
+    client.set_content_hash.assert_not_called()
+    assert "img.png: upload failed" in capsys.readouterr().err
 
 
 def test_publish_changelog_update_path_applies_metadata(

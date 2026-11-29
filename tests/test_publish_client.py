@@ -327,6 +327,41 @@ def test_set_content_hash_updates_property_when_present() -> None:
     assert body["version"]["number"] == 3
 
 
+def test_get_attachment_hashes_returns_stored_map() -> None:
+    prop = {"key": "mk2conf-attachment-hashes", "value": {"a.pdf": "abc"}, "version": {"number": 1}}
+    transport = _MockTransport(_json_response(prop))
+    config = _make_config()
+    with ConfluenceClient(config) as client:
+        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
+        result = client.get_attachment_hashes("42")
+    assert result == {"a.pdf": "abc"}
+    assert "/content/42/property/mk2conf-attachment-hashes" in transport.requests[0].url.path
+
+
+def test_get_attachment_hashes_returns_empty_on_404() -> None:
+    transport = _MockTransport(httpx.Response(404, text="not found"))
+    config = _make_config()
+    with ConfluenceClient(config) as client:
+        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
+        result = client.get_attachment_hashes("42")
+    assert result == {}
+
+
+def test_set_attachment_hashes_creates_property_with_map_value() -> None:
+    responses = [
+        httpx.Response(404, text="not found"),  # GET — absent
+        httpx.Response(200, json={}),           # POST — create
+    ]
+    transport = _MockTransport(*responses)
+    config = _make_config()
+    with ConfluenceClient(config) as client:
+        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
+        client.set_attachment_hashes("42", {"a.pdf": "abc"})
+    body = json.loads(transport.requests[1].content)
+    assert body["key"] == "mk2conf-attachment-hashes"
+    assert body["value"] == {"a.pdf": "abc"}
+
+
 def test_find_page_returns_page_dict() -> None:
     page = {"id": "99", "spaceId": "42", "title": "My Page", "version": {"number": 3}}
     payload = {"results": [page]}

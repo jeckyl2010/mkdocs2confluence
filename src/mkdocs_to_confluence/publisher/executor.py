@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mkdocs_to_confluence.publisher.client import ConfluenceError
+from mkdocs_to_confluence.publisher.digest import file_digest
 from mkdocs_to_confluence.publisher.models import PageAction, PublishReport
 from mkdocs_to_confluence.transforms.assets import make_attachment_name
 
@@ -31,33 +31,41 @@ def upload_assets(
 
     # Fetch once; reuse across all uploads (read-only).
     existing = client.list_attachments(page_id)
+    stored = client.get_attachment_hashes(page_id)
+    current: dict[str, str] = {}
 
     for name, path in pairs:
-        # Skip upload if local file is not newer than what Confluence already has.
-        if name in existing:
-            try:
-                created_at = existing[name]["version"]["createdAt"]
-                confluence_ts = datetime.fromisoformat(
-                    created_at.replace("Z", "+00:00")
-                )
-                local_mtime = datetime.fromtimestamp(
-                    path.stat().st_mtime, tz=timezone.utc
-                )
-                if local_mtime <= confluence_ts:
-                    if not quiet:
-                        print(f"        skipping   {name} (unchanged)")
-                    skipped += 1
-                    continue
-            except (KeyError, ValueError, OSError):
-                pass  # can't compare — fall through to upload
+        try:
+            digest = file_digest(path)
+        except OSError as exc:
+            errors.append((name, str(exc)))
+            continue
+        # Skip upload when Confluence already holds this exact content.
+        if name in existing and stored.get(name) == digest:
+            if not quiet:
+                print(f"        skipping   {name} (unchanged)")
+            skipped += 1
+            current[name] = digest
+            continue
 
         if not quiet:
             print(f"        uploading  {name}")
         try:
             client.upload_attachment(page_id, path, name, existing)
             uploaded += 1
+            current[name] = digest
         except Exception as exc:
             errors.append((name, str(exc)))
+
+    if current != stored:
+        try:
+            client.set_attachment_hashes(page_id, current)
+        except Exception as exc:
+            print(
+                f"  [warn] could not store attachment hashes on page {page_id!r}: {exc}"
+                " — unchanged attachments will be uploaded again next run",
+                file=sys.stderr,
+            )
 
     return uploaded, skipped, errors
 
@@ -243,13 +251,6 @@ def _post_process_action(
     quiet: bool = False,
 ) -> None:
     """Run all non-fatal post-create/update work for a single action."""
-    # Store content hash after create/update so the next run can skip unchanged pages.
-    if action.page_id and action.content_hash and action.action in ("create", "update"):
-        try:
-            client.set_content_hash(action.page_id, action.content_hash)
-        except Exception:
-            pass  # non-fatal
-
     # Apply labels (tags) from front matter — non-fatal on failure, but warn:
     # labels are user-configured, so a silent failure would be confusing.
     if action.page_id and action.labels and not action.is_folder:
@@ -269,7 +270,8 @@ def _post_process_action(
         suppress_full_width_errors=True,
     )
 
-    # Upload assets — skip files whose mtime is not newer than Confluence.
+    # Upload assets — skip files whose content Confluence already holds.
+    asset_errors: list[tuple[str, str]] = []
     if action.page_id and action.attachments:
         uploaded, asset_skipped, asset_errors = upload_assets(
             action.page_id, action.attachments, docs_dir, client, quiet=quiet
@@ -278,6 +280,14 @@ def _post_process_action(
         report.assets_skipped += asset_skipped
         for name, msg in asset_errors:
             report.errors.append((f"{action.title} / {name}", msg))
+
+    # Store the content hash only once the page and all its attachments are in
+    # Confluence; after a failed upload the next run must not skip the page.
+    if action.page_id and action.content_hash and action.action in ("create", "update") and not asset_errors:
+        try:
+            client.set_content_hash(action.page_id, action.content_hash)
+        except Exception:
+            pass  # non-fatal: the next run republishes the page
 
 
 def execute_publish(

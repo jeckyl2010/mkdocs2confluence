@@ -27,7 +27,7 @@ class PageAction:
     # Set after execution:
     page_id: str | None = None
     version: int | None = None  # current remote version (for update)
-    content_hash: str | None = None  # sha256 of emitted xhtml (for smart-skip)
+    content_hash: str | None = None  # sha256 of xhtml + attachment contents (for smart-skip)
 
 
 @dataclass

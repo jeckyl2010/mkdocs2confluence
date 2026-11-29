@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,6 +14,7 @@ from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.loader.page import PageLoadError
 from mkdocs_to_confluence.preprocess.frontmatter import _FRONT_MATTER_RE
 from mkdocs_to_confluence.preprocess.icons import strip_icon_shortcodes
+from mkdocs_to_confluence.publisher.digest import page_content_hash
 from mkdocs_to_confluence.publisher.models import PageAction
 from mkdocs_to_confluence.transforms.internallinks import build_link_map
 
@@ -80,6 +80,7 @@ def _plan_compiled_page_action(
     parent_is_folder: bool,
     xhtml: str,
     attachments: list[Path],
+    docs_dir: Path,
     labels: tuple[str, ...],
     confluence_status: str | None,
     version_message: str | None,
@@ -87,8 +88,12 @@ def _plan_compiled_page_action(
 ) -> PageAction:
     """Build the PageAction for a compiled page or section index."""
     existing = client.find_page(space_id, title)
-    xhtml_h = hashlib.sha256(xhtml.encode()).hexdigest()
-    if existing is not None and client.get_content_hash(str(existing["id"])) == xhtml_h:
+    content_h = page_content_hash(xhtml, attachments, docs_dir)
+    if (
+        existing is not None
+        and content_h is not None
+        and client.get_content_hash(str(existing["id"])) == content_h
+    ):
         if not quiet:
             print(f"  unchanged  '{title}'  (content unchanged)")
         return PageAction(
@@ -117,7 +122,7 @@ def _plan_compiled_page_action(
             existing["version"]["number"] if existing is not None else None
         ),
         is_folder=False,
-        content_hash=xhtml_h,
+        content_hash=content_h,
     )
 
 
@@ -193,6 +198,7 @@ def _plan_nodes(
                             parent_is_folder=parent_is_folder,
                             xhtml=result.xhtml,
                             attachments=result.attachments,
+                docs_dir=config.docs_dir,
                             labels=result.labels,
                             confluence_status=result.confluence_status,
                             version_message=result.version_message,
@@ -283,6 +289,7 @@ def _plan_nodes(
                 parent_is_folder=False,
                 xhtml=result.xhtml,
                 attachments=result.attachments,
+                docs_dir=config.docs_dir,
                 labels=result.labels,
                 confluence_status=result.confluence_status,
                 version_message=result.version_message,

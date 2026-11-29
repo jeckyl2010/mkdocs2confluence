@@ -21,6 +21,10 @@ from mkdocs_to_confluence.publisher.http_retry import ConfluenceError, http_requ
 __all__ = ["ConfluenceClient", "ConfluenceError"]
 
 
+_CONTENT_HASH_KEY = "mk2conf-content-hash"
+_ATTACHMENT_HASHES_KEY = "mk2conf-attachment-hashes"
+
+
 def _extract_cursor(next_url: str) -> str:
     """Extract the ``cursor`` query parameter from a pagination ``next`` URL."""
     qs = parse_qs(urlparse(next_url).query)
@@ -333,21 +337,37 @@ class ConfluenceClient:
         Returns ``None`` on any error (property absent, API failure) so callers
         can safely treat a missing hash as "unknown — must update".
         """
-        url = self._v1(f"/content/{page_id}/property/mk2conf-content-hash")
-        resp = self._get(url)
-        if resp.is_error:
-            return None
-        value = resp.json().get("value", "")
+        value = self._get_property_value(page_id, _CONTENT_HASH_KEY)
         return str(value) if value else None
 
     def set_content_hash(self, page_id: str, hash_str: str) -> None:
-        """Store *hash_str* as the mk2conf content hash property on *page_id*.
+        """Store *hash_str* as the mk2conf content hash property on *page_id*."""
+        self._set_property_value(page_id, _CONTENT_HASH_KEY, hash_str, "set_content_hash")
 
-        Creates the property on first publish; updates it (with version bump)
-        on subsequent runs.  Errors are swallowed — this is a best-effort
-        optimisation and must never block a publish.
+    def get_attachment_hashes(self, page_id: str) -> dict[str, str]:
+        """Return the stored ``{attachment name: sha256}`` map for *page_id*.
+
+        Returns an empty map on any error, so every attachment counts as
+        changed and is uploaded.
         """
-        key = "mk2conf-content-hash"
+        value = self._get_property_value(page_id, _ATTACHMENT_HASHES_KEY)
+        if not isinstance(value, dict):
+            return {}
+        return {str(name): str(digest) for name, digest in value.items()}
+
+    def set_attachment_hashes(self, page_id: str, hashes: dict[str, str]) -> None:
+        """Store the ``{attachment name: sha256}`` map for *page_id*."""
+        self._set_property_value(page_id, _ATTACHMENT_HASHES_KEY, hashes, "set_attachment_hashes")
+
+    def _get_property_value(self, page_id: str, key: str) -> Any:
+        """Return the value of content property *key* on *page_id*, or ``None`` on any error."""
+        resp = self._get(self._v1(f"/content/{page_id}/property/{key}"))
+        if resp.is_error:
+            return None
+        return resp.json().get("value")
+
+    def _set_property_value(self, page_id: str, key: str, value: Any, context: str) -> None:
+        """Create content property *key* on *page_id*, or update it with a version bump."""
         prop_url = self._v1(f"/content/{page_id}/property/{key}")
         get_resp = self._get(prop_url)
         if get_resp.status_code == 200:
@@ -355,17 +375,17 @@ class ConfluenceClient:
             http_request_with_retry(
                 lambda: self._http.put(
                     prop_url,
-                    json={"key": key, "value": hash_str, "version": {"number": current_version + 1}},
+                    json={"key": key, "value": value, "version": {"number": current_version + 1}},
                 ),
-                "set_content_hash",
+                context,
             )
         else:
             http_request_with_retry(
                 lambda: self._http.post(
                     self._v1(f"/content/{page_id}/property"),
-                    json={"key": key, "value": hash_str, "version": {"number": 1}},
+                    json={"key": key, "value": value, "version": {"number": 1}},
                 ),
-                "set_content_hash",
+                context,
             )
 
     def set_page_labels(self, page_id: str, labels: tuple[str, ...]) -> None:

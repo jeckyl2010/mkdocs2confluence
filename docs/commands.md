@@ -46,7 +46,8 @@ mk2conf publish [--config PATH] [--page PATH] [--section SECTION] [--dry-run] [-
 - Pages with `ready: false` in front matter are skipped even if listed in `nav:`.
 - Section nodes (nav groups without a page) become empty parent pages, mirroring the nav hierarchy.
 - Local assets are uploaded as Confluence page attachments automatically.
-- **Unchanged pages are skipped** — a `sha256` hash of the compiled output is stored as a hidden page property; identical content produces no version bump and no notification.
+- **Unchanged pages are skipped** — a `sha256` hash of the compiled output and its attachments is stored as a hidden page property; identical content produces no version bump and no notification. A changed attachment (an image, PDF or diagram) republishes its page even when the page text is unchanged.
+- **Unchanged attachments are skipped** — each attachment's `sha256` is stored as a hidden page property, so only files whose content changed are uploaded, including on fresh CI checkouts.
 - **Changelog page** — if `changelog:` is set in the `confluence:` block, mk2conf compiles and publishes that file as a top-level page on every run, including partial runs (`--page` / `--section`). It is placed directly under the space root (or `parent_page_id`), regardless of `nav:`. `--prune` never deletes it. Unchanged content is skipped via the same hash check as regular pages.
 
 ### Confluence connection
