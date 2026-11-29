@@ -307,14 +307,18 @@ class ConfluenceClient:
 
         Uses the v1 ``content-appearance-published`` property.  Creates the
         property if it does not exist; updates it (with correct version bump)
-        when it already does.
+        when it holds another value; writes nothing when the page is already
+        full-width.
         """
         key = "content-appearance-published"
         prop_url = self._v1(f"/content/{page_id}/property/{key}")
         get_resp = self._get(prop_url)
 
         if get_resp.status_code == 200:
-            current_version = get_resp.json().get("version", {}).get("number", 1)
+            prop = get_resp.json()
+            if prop.get("value") == "full-width":
+                return
+            current_version = prop.get("version", {}).get("number", 1)
             http_request_with_retry(
                 lambda: self._http.put(
                     prop_url,

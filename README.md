@@ -66,6 +66,11 @@ on:
     branches: [main]
     paths: ['docs/**', 'mkdocs.yml']
 
+# One publish at a time: overlapping runs can race to create the same page.
+concurrency:
+  group: confluence-publish
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest

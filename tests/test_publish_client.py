@@ -260,6 +260,17 @@ def test_set_page_full_width_updates_property_when_present() -> None:
     assert body["version"]["number"] == 4
 
 
+def test_set_page_full_width_writes_nothing_when_already_full_width() -> None:
+    """A page that is already full-width costs one GET and no write."""
+    existing = {"key": "content-appearance-published", "value": "full-width", "version": {"number": 3}}
+    transport = _MockTransport(httpx.Response(200, json=existing))
+    config = _make_config()
+    with ConfluenceClient(config) as client:
+        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
+        client.set_page_full_width("42")
+    assert [r.method for r in transport.requests] == ["GET"]
+
+
 # ── get/set_content_hash ──────────────────────────────────────────────────────
 
 
