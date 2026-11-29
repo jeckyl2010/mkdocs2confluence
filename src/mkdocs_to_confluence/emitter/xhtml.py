@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import html
 import sys
+from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
 
 from mkdocs_to_confluence.ir.nodes import (
     AbbrevFootnoteNode,
@@ -68,34 +70,41 @@ from mkdocs_to_confluence.ir.nodes import (
 )
 from mkdocs_to_confluence.loader.extra_css import ExtraStyles, styles_to_attr
 
-# ── Extra-CSS style state (set once per run via configure_styles) ──────────────
-
-_styles: ExtraStyles | None = None
+# ── Emit options (config-driven, scoped to one emit() call) ────────────────────
 
 
-def configure_styles(styles: ExtraStyles | None) -> None:
-    """Set the module-level extra-CSS styles used during emit."""
-    global _styles
-    _styles = styles
+@dataclass(frozen=True)
+class EmitOptions:
+    """Config-driven settings the emitter applies to a page.
 
-
-# ── Custom admonition aliases (set once per run via configure_admonitions) ─────
-
-_admonition_aliases: dict[str, str] = {}
-
-
-def configure_admonitions(aliases: dict[str, str] | None) -> None:
-    """Map custom admonition kinds onto built-in ones, from ``confluence.admonitions``.
-
-    Targets naming no built-in kind are kept but warned about — they resolve
-    through the same fallback as any unknown kind, so a typo degrades rather
-    than fails the build.
+    Attributes:
+        styles: Extra-CSS styles inlined into headings, table cells and inline code.
+        admonition_aliases: Custom admonition kinds mapped onto built-in ones,
+            from ``confluence.admonitions``.
     """
-    global _admonition_aliases
-    _admonition_aliases = dict(aliases or {})
-    unknown = sorted(
-        f"{k} -> {v}" for k, v in _admonition_aliases.items() if v not in _KNOWN_ADMONITION_KINDS
-    )
+
+    styles: ExtraStyles | None = None
+    admonition_aliases: Mapping[str, str] = field(default_factory=dict)
+
+
+_DEFAULT_OPTIONS = EmitOptions()
+
+# The options of the emit() call in progress. Only emit() sets it, and it resets
+# it when it returns, so no setting outlives the call that passed it.
+_current_options: ContextVar[EmitOptions | None] = ContextVar("_current_options", default=None)
+
+
+def _options() -> EmitOptions:
+    return _current_options.get() or _DEFAULT_OPTIONS
+
+
+def warn_unknown_admonition_kinds(aliases: Mapping[str, str]) -> None:
+    """Warn about ``confluence.admonitions`` targets that name no built-in kind.
+
+    Such targets are kept: they resolve through the same fallback as any
+    unknown kind, so a typo degrades rather than fails the build.
+    """
+    unknown = sorted(f"{k} -> {v}" for k, v in aliases.items() if v not in _KNOWN_ADMONITION_KINDS)
     if unknown:
         print(
             "warning: confluence.admonitions targets an unknown admonition kind: "
@@ -103,6 +112,7 @@ def configure_admonitions(aliases: dict[str, str] | None) -> None:
             + f". Known kinds: {', '.join(sorted(_KNOWN_ADMONITION_KINDS))}.",
             file=sys.stderr,
         )
+
 
 # ── Admonition kind → Confluence macro name ───────────────────────────────────
 
@@ -176,20 +186,26 @@ _DEFAULT_ADMONITION_TITLES: dict[str, str] = {
 # ── Public API ─────────────────────────────────────────────────────────────────
 
 
-def emit(nodes: Sequence[IRNode]) -> str:
+def emit(nodes: Sequence[IRNode], options: EmitOptions | None = None) -> str:
     """Convert a sequence of top-level IR nodes to Confluence storage XHTML.
 
     Args:
         nodes: Top-level IR nodes as returned by the parser.
+        options: Config-driven settings for this page; defaults apply none.
 
     Returns:
         A UTF-8 string of valid Confluence storage format XML, without an XML
         declaration (Confluence expects the body fragment only).
     """
-    parts: list[str] = []
-    for node in nodes:
-        parts.append(_emit_node(node))
-    return "".join(parts)
+    token = _current_options.set(options or _DEFAULT_OPTIONS)
+    try:
+        return _emit_blocks(nodes)
+    finally:
+        _current_options.reset(token)
+
+
+def _emit_blocks(nodes: Sequence[IRNode]) -> str:
+    return "".join(_emit_node(node) for node in nodes)
 
 
 # ── Node dispatch ─────────────────────────────────────────────────────────────
@@ -251,8 +267,9 @@ def _emit_section(node: Section) -> str:
     tag = f"h{node.level}"
     title_html = _emit_inlines(node.title)
     style_attr = ""
-    if _styles:
-        style_attr = styles_to_attr(_styles.headings.get(f"h{node.level}", {}))
+    styles = _options().styles
+    if styles:
+        style_attr = styles_to_attr(styles.headings.get(f"h{node.level}", {}))
     anchor = ""
     # Emit an anchor macro for every heading so links resolve to the section.
     # Confluence's auto heading-anchors use a different naming scheme than the
@@ -262,7 +279,7 @@ def _emit_section(node: Section) -> str:
     if name:
         anchor = _anchor_macro(name)
     heading = f"{anchor}<{tag}{style_attr}>{title_html}</{tag}>\n"
-    body = emit(node.children)
+    body = _emit_blocks(node.children)
     return heading + body
 
 
@@ -398,7 +415,7 @@ def _resolve_admonition_kind(kind: str) -> str:
     Order: an explicit ``confluence.admonitions`` alias, then the built-in kinds,
     then ``success`` for anything unrecognised.
     """
-    alias = _admonition_aliases.get(kind)
+    alias = _options().admonition_aliases.get(kind)
     if alias is not None:
         return alias
     if kind in _KNOWN_ADMONITION_KINDS:
@@ -411,7 +428,7 @@ def _emit_admonition(node: Admonition) -> str:
     # follows the resolved kind.
     title = node.title or _DEFAULT_ADMONITION_TITLES.get(node.kind, node.kind.capitalize())
     kind = _resolve_admonition_kind(node.kind)
-    body = emit(node.children)
+    body = _emit_blocks(node.children)
 
     # ??? and ???+ → Confluence expand macro (collapsible)
     # ???+ means "expanded by default" — Confluence expand has no such option,
@@ -511,7 +528,7 @@ def _emit_list_item(item: ListItem) -> str:
     parts: list[str] = []
     if first_block > 0:
         parts.append(f"<p>{_emit_inlines(item.children[:first_block])}</p>\n")
-    parts.append(emit(item.children[first_block:]))
+    parts.append(_emit_blocks(item.children[first_block:]))
     return f"  <li>{''.join(parts).strip()}</li>\n"
 
 
@@ -532,8 +549,9 @@ def _emit_table_row(row: TableRow, *, is_header: bool) -> str:
 def _emit_table_cell(cell: TableCell, *, force_header: bool) -> str:
     tag = "th" if (cell.is_header or force_header) else "td"
     props: dict[str, str] = {}
-    if _styles:
-        props = dict(_styles.th if tag == "th" else _styles.td)
+    styles = _options().styles
+    if styles:
+        props = dict(styles.th if tag == "th" else styles.td)
     if cell.align:
         props["text-align"] = cell.align
     style_attr = styles_to_attr(props)
@@ -542,7 +560,7 @@ def _emit_table_cell(cell: TableCell, *, force_header: bool) -> str:
 
 
 def _emit_blockquote(node: BlockQuote) -> str:
-    body = emit(node.children)
+    body = _emit_blocks(node.children)
     return f"<blockquote>\n{body}</blockquote>\n"
 
 
@@ -597,7 +615,7 @@ def _emit_content_tabs(node: ContentTabs) -> str:
     # Degrade to a series of expand macros (one per tab)
     parts: list[str] = []
     for tab in node.tabs:
-        body = emit(tab.children)
+        body = _emit_blocks(tab.children)
         parts.append(
             '<ac:structured-macro ac:name="expand">\n'
             f'  <ac:parameter ac:name="title">{html.escape(tab.label)}</ac:parameter>\n'
@@ -608,7 +626,7 @@ def _emit_content_tabs(node: ContentTabs) -> str:
 
 
 def _emit_expandable(node: Expandable) -> str:
-    body = emit(node.children)
+    body = _emit_blocks(node.children)
     return (
         '<ac:structured-macro ac:name="expand">\n'
         f'  <ac:parameter ac:name="title">{html.escape(node.title)}</ac:parameter>\n'
@@ -652,7 +670,7 @@ def _emit_grid_cards(node: GridCards) -> str:
         parts.append(f'  <ac:layout-section ac:type="{layout_type}">\n')
         for card_nodes in row:
             parts.append("    <ac:layout-cell>\n")
-            parts.append(emit(card_nodes))
+            parts.append(_emit_blocks(card_nodes))
             parts.append("    </ac:layout-cell>\n")
         # Pad last row with empty cells if needed.
         for _ in range(cols - len(row)):
@@ -760,7 +778,8 @@ def _emit_inline(node: IRNode) -> str:
     if isinstance(node, InsertNode):
         return f"<u>{_emit_inlines(node.children)}</u>"
     if isinstance(node, CodeInlineNode):
-        style_attr = styles_to_attr(_styles.code_inline) if _styles else ""
+        styles = _options().styles
+        style_attr = styles_to_attr(styles.code_inline) if styles else ""
         return f"<code{style_attr}>{html.escape(node.code)}</code>"
     if isinstance(node, LinkNode):
         return _emit_link(node)

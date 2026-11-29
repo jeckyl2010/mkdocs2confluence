@@ -65,18 +65,13 @@ def test_image_in_title_not_mangled() -> None:
 class TestCustomAdmonitionKinds:
     """`confluence.admonitions` config, then built-ins, then a `success` default."""
 
-    def setup_method(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_admonitions
-        configure_admonitions(None)
-
-    teardown_method = setup_method
-
-    def _macro(self, src: str) -> str:
+    def _macro(self, src: str, aliases: dict[str, str] | None = None) -> str:
         import re
 
-        from mkdocs_to_confluence.emitter.xhtml import emit
+        from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
         from mkdocs_to_confluence.parser import parse
-        m = re.search(r'ac:name="(\w+)"', emit(parse(src)))
+        out = emit(parse(src), EmitOptions(admonition_aliases=aliases or {}))
+        m = re.search(r'ac:name="(\w+)"', out)
         return m.group(1) if m else ""
 
     def test_hyphenated_kind_parses_as_an_admonition(self) -> None:
@@ -91,28 +86,22 @@ class TestCustomAdmonitionKinds:
         assert self._macro('!!! warning\n\n    Body.\n') == "warning"
 
     def test_config_alias_wins_over_the_default(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_admonitions
-        configure_admonitions({"value-driver": "warning"})
-        assert self._macro('!!! value-driver\n\n    Body.\n') == "warning"
+        assert self._macro('!!! value-driver\n\n    Body.\n', {"value-driver": "warning"}) == "warning"
 
     def test_config_alias_can_target_a_danger_panel(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_admonitions
-        configure_admonitions({"risk": "danger"})
-        assert self._macro('!!! risk\n\n    Body.\n') == "panel"
+        assert self._macro('!!! risk\n\n    Body.\n', {"risk": "danger"}) == "panel"
 
     def test_config_alias_can_override_a_builtin(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_admonitions
-        configure_admonitions({"note": "warning"})
-        assert self._macro('!!! note\n\n    Body.\n') == "warning"
+        assert self._macro('!!! note\n\n    Body.\n', {"note": "warning"}) == "warning"
 
     def test_title_keeps_the_authors_kind_not_the_alias(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_admonitions, emit
+        from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
         from mkdocs_to_confluence.parser import parse
-        configure_admonitions({"value-driver": "warning"})
-        assert "Value-driver" in emit(parse('!!! value-driver\n\n    Body.\n'))
+        options = EmitOptions(admonition_aliases={"value-driver": "warning"})
+        assert "Value-driver" in emit(parse('!!! value-driver\n\n    Body.\n'), options)
 
     def test_unknown_alias_target_warns_and_degrades(self, capsys) -> None:  # type: ignore[no-untyped-def]
-        from mkdocs_to_confluence.emitter.xhtml import configure_admonitions
-        configure_admonitions({"oops": "nonsense"})
+        from mkdocs_to_confluence.emitter.xhtml import warn_unknown_admonition_kinds
+        warn_unknown_admonition_kinds({"oops": "nonsense"})
         assert "unknown admonition kind" in capsys.readouterr().err
-        assert self._macro('!!! oops\n\n    Body.\n') == "tip"
+        assert self._macro('!!! oops\n\n    Body.\n', {"oops": "nonsense"}) == "tip"

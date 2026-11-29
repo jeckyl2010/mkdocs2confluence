@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from mkdocs_to_confluence.compiler.models import CompileResult
-from mkdocs_to_confluence.emitter.xhtml import emit
+from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
 from mkdocs_to_confluence.ir.nodes import ChildrenMacro, FrontMatter, SourceFooter
 from mkdocs_to_confluence.loader.config import MkDocsConfig
 from mkdocs_to_confluence.loader.nav import NavNode
@@ -129,7 +129,13 @@ def compile_page(
             version_message = f"{node_item.commit_sha}: {node_item.commit_summary}"
 
     return CompileResult(
-        xhtml=emit(ir_nodes),
+        xhtml=emit(
+            ir_nodes,
+            EmitOptions(
+                styles=config.extra_styles,
+                admonition_aliases=config.confluence.admonitions if config.confluence else {},
+            ),
+        ),
         attachments=attachments,
         labels=labels,
         confluence_status=confluence_status,

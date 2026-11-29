@@ -109,68 +109,77 @@ class TestLoadExtraStyles:
 # ── Emitter integration ───────────────────────────────────────────────────────
 
 class TestEmitterStyleInjection:
-    """Tests that configure_styles() feeds through to the emitter output."""
-
-    def setup_method(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_styles
-        configure_styles(None)  # reset between tests
-
-    def teardown_method(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_styles
-        configure_styles(None)
+    """Tests that EmitOptions.styles feeds through to the emitter output."""
 
     def test_th_style_injected(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_styles, emit
+        from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
         from mkdocs_to_confluence.ir.nodes import Table, TableCell, TableRow, TextNode
         styles = ExtraStyles(th={"background-color": "#1e88e5", "color": "white"})
-        configure_styles(styles)
         table = Table(
             header=TableRow(cells=(TableCell(children=(TextNode("H"),), is_header=True, align=None),)),
             rows=[],
         )
-        out = emit((table,))
+        out = emit((table,), EmitOptions(styles=styles))
         assert 'background-color: #1e88e5' in out
         assert 'color: white' in out
         assert '<th' in out
 
     def test_th_align_merged_with_style(self) -> None:
         """Cell align should be merged with global th styles."""
-        from mkdocs_to_confluence.emitter.xhtml import configure_styles, emit
+        from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
         from mkdocs_to_confluence.ir.nodes import Table, TableCell, TableRow, TextNode
         styles = ExtraStyles(th={"background-color": "navy"})
-        configure_styles(styles)
         table = Table(
             header=TableRow(cells=(TableCell(children=(TextNode("H"),), is_header=True, align="center"),)),
             rows=[],
         )
-        out = emit((table,))
+        out = emit((table,), EmitOptions(styles=styles))
         assert 'background-color: navy' in out
         assert 'text-align: center' in out
 
     def test_heading_style_injected(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_styles, emit
+        from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
         from mkdocs_to_confluence.ir.nodes import Section, TextNode
         styles = ExtraStyles(headings={"h2": {"color": "purple"}})
-        configure_styles(styles)
         node = Section(level=2, title=(TextNode("Title"),), anchor="title", children=())
-        out = emit((node,))
+        out = emit((node,), EmitOptions(styles=styles))
         assert '<h2 style="color: purple">' in out
 
     def test_code_inline_style_injected(self) -> None:
-        from mkdocs_to_confluence.emitter.xhtml import configure_styles, emit
+        from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
         from mkdocs_to_confluence.ir.nodes import CodeInlineNode, Paragraph
         styles = ExtraStyles(code_inline={"background-color": "#f5f5f5"})
-        configure_styles(styles)
-        out = emit((Paragraph((CodeInlineNode(code="x"),),),))
+        out = emit((Paragraph((CodeInlineNode(code="x"),),),), EmitOptions(styles=styles))
         assert '<code style="background-color: #f5f5f5">x</code>' in out
 
     def test_no_styles_no_change(self) -> None:
         """With no styles configured, output is unchanged."""
-        from mkdocs_to_confluence.emitter.xhtml import configure_styles, emit
+        from mkdocs_to_confluence.emitter.xhtml import emit
         from mkdocs_to_confluence.ir.nodes import CodeInlineNode, Paragraph
-        configure_styles(None)
         out = emit((Paragraph((CodeInlineNode(code="x"),),),))
         assert '<code>x</code>' in out
+
+    def test_styles_do_not_outlive_the_emit_call(self) -> None:
+        """Options passed to one emit() call never reach the next."""
+        from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
+        from mkdocs_to_confluence.ir.nodes import CodeInlineNode, Paragraph
+        page = (Paragraph((CodeInlineNode(code="x"),),),)
+        emit(page, EmitOptions(styles=ExtraStyles(code_inline={"color": "red"})))
+        assert '<code>x</code>' in emit(page)
+
+    def test_compile_page_applies_config_styles(self, tmp_path: Path) -> None:
+        """compile_page takes styles from the config, with no setup call."""
+        from mkdocs_to_confluence.compiler.page import compile_page
+        from mkdocs_to_confluence.loader.config import MkDocsConfig
+        from mkdocs_to_confluence.loader.nav import NavNode
+        md = tmp_path / "page.md"
+        md.write_text("Use `x`.\n", encoding="utf-8")
+        config = MkDocsConfig(
+            site_name="Test", docs_dir=tmp_path, repo_url=None, edit_uri=None, nav=None,
+            extra_styles=ExtraStyles(code_inline={"color": "red"}),
+        )
+        node = NavNode(title="Page", docs_path="page.md", source_path=md, level=0)
+        assert '<code style="color: red">x</code>' in compile_page(node, config).xhtml
 
 
 # ── CSS var() resolution ──────────────────────────────────────────────────────
