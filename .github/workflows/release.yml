@@ -3,7 +3,8 @@ name: Release
 on:
   push:
     tags:
-      - "v[0-9]*"
+      # Full versions only (v0.22.0). The floating v1 Action tag must not start a release.
+      - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
     inputs:
       tag:
