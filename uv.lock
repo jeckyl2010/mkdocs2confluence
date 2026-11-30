@@ -1070,7 +1070,7 @@ wheels = [
 
 [[package]]
 name = "mkdocs2confluence"
-version = "0.20.4"
+version = "0.20.5"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
