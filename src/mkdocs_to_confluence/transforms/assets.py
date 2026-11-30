@@ -7,7 +7,9 @@ upload them to Confluence without name collisions.
 
 URLs (``http://``, ``https://``, ``//``, ``data:``) are left unchanged.
 Links to other ``.md`` pages are skipped (handled by the link-resolution
-transform).
+transform).  Links to local files whose extension is excluded (by default
+``.yml`` / ``.yaml`` source files) are never uploaded: the link is replaced
+by its text and a transpiler warning is emitted.
 """
 
 from __future__ import annotations
@@ -23,7 +25,8 @@ from mkdocs_to_confluence.ir.nodes import (
     LinkNode,
     walk,
 )
-from mkdocs_to_confluence.ir.treeutil import replace_nodes
+from mkdocs_to_confluence.ir.treeutil import Replacement, replace_nodes
+from mkdocs_to_confluence.transforms._kroki import warn as _warn
 
 
 def is_url(value: str) -> bool:
@@ -51,6 +54,7 @@ def resolve_local_assets(
     *,
     page_path: Path,
     docs_dir: Path,
+    exclude_extensions: tuple[str, ...] = (),
 ) -> tuple[tuple[IRNode, ...], list[Path]]:
     """Resolve local image and file-link paths; collect attachment paths.
 
@@ -62,6 +66,9 @@ def resolve_local_assets(
         Absolute path to the source Markdown file.
     docs_dir:
         Absolute path to the MkDocs ``docs/`` directory.
+    exclude_extensions:
+        Lowercase extensions (with leading dot) of linked files that must not
+        be uploaded.  Such links are replaced by their text, with a warning.
 
     Returns
     -------
@@ -72,7 +79,7 @@ def resolve_local_assets(
     """
     attachments: list[Path] = []
     seen: dict[Path, None] = {}  # ordered deduplication
-    replacements: dict[int, IRNode] = {}
+    replacements: dict[int, Replacement] = {}
     page_dir = page_path.parent
 
     for top_node in nodes:
@@ -114,6 +121,13 @@ def resolve_local_assets(
                         stacklevel=2,
                     )
                     continue
+                if candidate.suffix.lower() in exclude_extensions:
+                    _warn(
+                        f"link to excluded file type not uploaded (using link text): "
+                        f"{href!r} in {_display_path(page_path, docs_dir)}"
+                    )
+                    replacements[id(node)] = node.children
+                    continue
                 attachment_name = make_attachment_name(candidate, docs_dir)
                 if candidate not in seen:
                     seen[candidate] = None
@@ -128,6 +142,14 @@ def resolve_local_assets(
 
     updated = replace_nodes(nodes, replacements)
     return updated, attachments
+
+
+def _display_path(page_path: Path, docs_dir: Path) -> str:
+    """Return *page_path* relative to *docs_dir* for messages, else its name."""
+    try:
+        return str(page_path.relative_to(docs_dir))
+    except ValueError:
+        return page_path.name
 
 
 def _resolve_asset_path(src: str, page_dir: Path, docs_dir: Path) -> Path | None:

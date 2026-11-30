@@ -24,6 +24,19 @@ def _section(*children):
 
 
 class TestReplaceNodes:
+    def test_tuple_replacement_spliced_and_rebuilt(self):
+        inner = _text("old")
+        link = LinkNode(href="x.yaml", children=(_text("a "), BoldNode(children=(inner,))))
+        para = _para(_text("see "), link, _text("."))
+        new_inner = _text("new")
+        result = replace_nodes((para,), {id(link): link.children, id(inner): new_inner})
+        assert result[0].children == (  # type: ignore[attr-defined]
+            _text("see "),
+            _text("a "),
+            BoldNode(children=(new_inner,)),
+            _text("."),
+        )
+
     def test_no_replacements_returns_same_tuple(self):
         nodes = (_para(_text("a")),)
         result = replace_nodes(nodes, {})

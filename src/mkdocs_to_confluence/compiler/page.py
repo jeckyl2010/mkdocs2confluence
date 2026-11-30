@@ -5,7 +5,7 @@ from __future__ import annotations
 from mkdocs_to_confluence.compiler.models import CompileResult
 from mkdocs_to_confluence.emitter.xhtml import EmitOptions, emit
 from mkdocs_to_confluence.ir.nodes import ChildrenMacro, FrontMatter, SourceFooter
-from mkdocs_to_confluence.loader.config import MkDocsConfig
+from mkdocs_to_confluence.loader.config import DEFAULT_EXCLUDE_ATTACHMENTS, MkDocsConfig
 from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.loader.page import PageLoadError, load_page
 from mkdocs_to_confluence.parser.markdown import parse, parse_inline
@@ -89,6 +89,11 @@ def compile_page(
         ir_nodes,
         page_path=node.source_path,
         docs_dir=config.docs_dir,
+        exclude_extensions=(
+            config.confluence.exclude_attachments
+            if config.confluence
+            else DEFAULT_EXCLUDE_ATTACHMENTS
+        ),
     )
     ir_nodes = resolve_captions(ir_nodes)
     attachment_preview = (

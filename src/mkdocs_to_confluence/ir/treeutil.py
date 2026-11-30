@@ -13,31 +13,50 @@ modified.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping
 
 from mkdocs_to_confluence.ir.nodes import IRNode
+
+# A replacement is either a single node, or a tuple of nodes spliced into the
+# parent's sequence in place of the original (e.g. a link unwrapped to its text).
+Replacement = IRNode | tuple[IRNode, ...]
 
 
 def replace_nodes(
     nodes: tuple[IRNode, ...],
-    replacements: dict[int, IRNode],
+    replacements: Mapping[int, Replacement],
 ) -> tuple[IRNode, ...]:
-    """Recursively rebuild *nodes*, substituting entries from *replacements*."""
+    """Recursively rebuild *nodes*, substituting entries from *replacements*.
+
+    A tuple replacement is spliced into the sequence, and its own nodes are
+    rebuilt with the same *replacements*.
+    """
     result: list[IRNode] = []
     for node in nodes:
         if id(node) in replacements:
-            result.append(replacements[id(node)])
+            replacement = replacements[id(node)]
+            if isinstance(replacement, tuple):
+                result.extend(replace_nodes(replacement, replacements))
+            else:
+                result.append(replacement)
             continue
         result.append(_rebuild(node, replacements))
     return tuple(result)
 
 
-def _rebuild(node: IRNode, replacements: dict[int, IRNode]) -> IRNode:
+def _rebuild(node: IRNode, replacements: Mapping[int, Replacement]) -> IRNode:
     """Return *node* with any matching descendants replaced."""
     changes: dict[str, object] = {}
     for field in dataclasses.fields(node):
         value = getattr(node, field.name)
         if isinstance(value, IRNode):
-            replaced = replacements.get(id(value), _rebuild(value, replacements))
+            # A single-node field cannot take a spliced tuple; rebuild instead.
+            candidate = replacements.get(id(value))
+            replaced = (
+                candidate
+                if isinstance(candidate, IRNode)
+                else _rebuild(value, replacements)
+            )
             if replaced is not value:
                 changes[field.name] = replaced
         elif isinstance(value, tuple) and any(isinstance(item, IRNode) for item in value):
