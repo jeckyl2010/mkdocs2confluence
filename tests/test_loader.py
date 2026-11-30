@@ -80,7 +80,7 @@ class TestLoadConfigHappyPath:
 
 class TestLoadConfigErrors:
     def test_missing_file_raises_file_not_found(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError, match="mkdocs.yml not found"):
+        with pytest.raises(FileNotFoundError, match="config file not found"):
             load_config(tmp_path / "nonexistent.yml")
 
     def test_missing_site_name_raises_config_error(self, tmp_path: Path) -> None:

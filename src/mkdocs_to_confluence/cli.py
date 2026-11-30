@@ -11,7 +11,7 @@ from pathlib import Path
 from mkdocs_to_confluence import __version__
 from mkdocs_to_confluence.compiler.page import compile_page
 from mkdocs_to_confluence.emitter.xhtml import warn_unknown_admonition_kinds
-from mkdocs_to_confluence.loader.config import load_config
+from mkdocs_to_confluence.loader.config import find_config, load_config
 from mkdocs_to_confluence.loader.nav import find_section, find_section_by_folder, flat_pages, resolve_nav
 from mkdocs_to_confluence.loader.page import PageLoadError, find_page
 from mkdocs_to_confluence.preview.render import inject_livereload, render_index, render_page
@@ -49,8 +49,8 @@ def _build_parser() -> argparse.ArgumentParser:
     preview.add_argument(
         "--config",
         metavar="PATH",
-        default="mkdocs.yml",
-        help="Path to mkdocs.yml (default: ./mkdocs.yml).",
+        default=None,
+        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml).",
     )
     preview.add_argument(
         "--page",
@@ -110,14 +110,14 @@ def _build_parser() -> argparse.ArgumentParser:
             "    MK2CONF_TOKEN=<token>           (alias)\n"
             "\n"
             "  The token, email, base_url, space_key/parent_page_id must also be\n"
-            "  configured in the 'confluence:' block of mkdocs.yml.\n"
+            "  configured in the 'confluence:' block of mkdocs.yml / properdocs.yml.\n"
         ),
     )
     publish.add_argument(
         "--config",
         metavar="PATH",
-        default="mkdocs.yml",
-        help="Path to mkdocs.yml (default: ./mkdocs.yml).",
+        default=None,
+        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml).",
     )
     publish.add_argument(
         "--dry-run",
@@ -183,8 +183,8 @@ def _build_parser() -> argparse.ArgumentParser:
     pdf.add_argument(
         "--config",
         metavar="PATH",
-        default="mkdocs.yml",
-        help="Path to mkdocs.yml (default: ./mkdocs.yml).",
+        default=None,
+        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml).",
     )
     pdf.add_argument(
         "--section",
@@ -229,7 +229,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Sync open Confluence comments to GitHub review PRs.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Requires github_repo and github_token (or GITHUB_TOKEN env var) in mkdocs.yml.\n"
+            "Requires github_repo and github_token (or GITHUB_TOKEN env var) in mkdocs.yml / properdocs.yml.\n"
             "\n"
             "Examples:\n"
             "  mk2conf sync-comments                     # sync new comments → PRs\n"
@@ -240,8 +240,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sc.add_argument(
         "--config",
         metavar="PATH",
-        default="mkdocs.yml",
-        help="Path to mkdocs.yml (default: ./mkdocs.yml).",
+        default=None,
+        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml).",
     )
     sc.add_argument(
         "--check-merges",
@@ -336,8 +336,15 @@ def _parse_out_path(out_arg: str | None) -> tuple[Path, str]:
     return p.parent, p.name
 
 
+def _config_path(args: argparse.Namespace) -> Path:
+    """Return the --config path, or look up properdocs.yml / mkdocs.yml in the CWD."""
+    if args.config:
+        return Path(args.config).resolve()
+    return find_config(Path.cwd())
+
+
 def _cmd_preview(args: argparse.Namespace) -> None:
-    config_path = Path(args.config).resolve()
+    config_path = _config_path(args)
     config = load_config(config_path)
     warn_unknown_admonition_kinds(config.confluence.admonitions if config.confluence else {})
 
@@ -492,13 +499,13 @@ def _cmd_preview(args: argparse.Namespace) -> None:
 
 
 def _cmd_publish(args: argparse.Namespace) -> None:
-    config_path = Path(args.config).resolve()
+    config_path = _config_path(args)
     config = load_config(config_path)
     warn_unknown_admonition_kinds(config.confluence.admonitions if config.confluence else {})
 
     conf_config = config.confluence
     if conf_config is None:
-        print("error: no 'confluence:' section in mkdocs.yml", file=sys.stderr)
+        print(f"error: no 'confluence:' section in {config_path.name}", file=sys.stderr)
         sys.exit(1)
 
     token = conf_config.token
@@ -565,7 +572,7 @@ def _cmd_publish(args: argparse.Namespace) -> None:
                 space_id = client.get_space_id(conf_config.space_key)
             else:
                 print(
-                    "error: cannot determine space — set 'space_key' or 'parent_page_id' in mkdocs.yml",
+                    f"error: cannot determine space — set 'space_key' or 'parent_page_id' in {config_path.name}",
                     file=sys.stderr,
                 )
                 sys.exit(1)
@@ -684,7 +691,7 @@ def _cmd_pdf(args: argparse.Namespace) -> None:
     from mkdocs_to_confluence.pdf.generator import write_pdf
     from mkdocs_to_confluence.pdf.render import build_pdf_html
 
-    config_path = Path(args.config).resolve()
+    config_path = _config_path(args)
     config = load_config(config_path)
     warn_unknown_admonition_kinds(config.confluence.admonitions if config.confluence else {})
 
@@ -763,12 +770,12 @@ def _cmd_sync_comments(args: argparse.Namespace) -> None:
     from mkdocs_to_confluence.sync.command import check_and_resolve_merges, run_sync_comments
     from mkdocs_to_confluence.sync.github import GitHubReviewClient
 
-    config_path = Path(args.config).resolve()
+    config_path = _config_path(args)
     config = load_config(config_path)
 
     conf = config.confluence
     if conf is None:
-        print("error: no 'confluence:' section in mkdocs.yml", file=sys.stderr)
+        print(f"error: no 'confluence:' section in {config_path.name}", file=sys.stderr)
         sys.exit(1)
 
     if not conf.token:
@@ -784,7 +791,8 @@ def _cmd_sync_comments(args: argparse.Namespace) -> None:
 
     if not conf.github_token:
         print(
-            "error: GitHub token not set. Set GITHUB_TOKEN env var or 'confluence.github_token' in mkdocs.yml.",
+            "error: GitHub token not set. Set GITHUB_TOKEN env var or 'confluence.github_token' "
+            f"in {config_path.name}.",
             file=sys.stderr,
         )
         sys.exit(1)

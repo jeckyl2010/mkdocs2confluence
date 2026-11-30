@@ -24,6 +24,8 @@ A Python CLI tool that compiles MkDocs-flavoured Markdown into **native Confluen
 
 > **Zensical compatible** — [Zensical](https://zensical.org/) is the modern successor to MkDocs + Material for MkDocs. Since it uses the same `mkdocs.yml` format and Python Markdown extensions, your Zensical project works with mk2conf today with no changes required.
 
+> **ProperDocs compatible** — [ProperDocs](https://properdocs.org/) is a fork of MkDocs that reads `properdocs.yml`, which has the same format as `mkdocs.yml`. Without `--config`, mk2conf looks in the current directory for `properdocs.yml` first, then `mkdocs.yml`, the same order ProperDocs uses. All `mkdocs.yml` settings in this README, including the `confluence:` block, work the same in `properdocs.yml`.
+
 ---
 
 ## Installation
@@ -64,7 +66,7 @@ name: Publish docs
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'mkdocs.yml']
+    paths: ['docs/**', 'mkdocs.yml', 'properdocs.yml']
 
 # One publish at a time: overlapping runs can race to create the same page.
 concurrency:

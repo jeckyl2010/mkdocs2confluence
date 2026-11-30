@@ -11,9 +11,9 @@ inputs:
     description: 'Confluence API token (maps to CONFLUENCE_API_TOKEN)'
     required: true
   config:
-    description: 'Path to mkdocs.yml'
+    description: 'Path to the config file. Defaults to properdocs.yml, else mkdocs.yml, in the working directory'
     required: false
-    default: 'mkdocs.yml'
+    default: ''
   version:
     description: 'mk2conf version to install (e.g. "0.10.3"). Defaults to latest on PyPI.'
     required: false
@@ -67,7 +67,8 @@ runs:
         INPUT_PRUNE:    ${{ inputs.prune }}
         INPUT_QUIET:    ${{ inputs.quiet }}
       run: |
-        ARGS=(--config "$INPUT_CONFIG")
+        ARGS=()
+        [[ -n "$INPUT_CONFIG" ]]         && ARGS+=(--config "$INPUT_CONFIG")
         [[ "$INPUT_DRY_RUN" == "true" ]] && ARGS+=(--dry-run)
         [[ -n "$INPUT_SECTION" ]]        && ARGS+=(--section "$INPUT_SECTION")
         [[ -n "$INPUT_PAGE" ]]           && ARGS+=(--page "$INPUT_PAGE")

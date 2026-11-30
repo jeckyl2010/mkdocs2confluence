@@ -1,4 +1,4 @@
-"""Load and validate mkdocs.yml into a typed MkDocsConfig."""
+"""Load and validate mkdocs.yml / properdocs.yml into a typed MkDocsConfig."""
 
 from __future__ import annotations
 
@@ -149,20 +149,43 @@ def _default_edit_uri(repo_url: str | None) -> str | None:
     return None
 
 
+# Default config files, in lookup order.  ProperDocs (a renamed MkDocs fork)
+# reads properdocs.yml first and falls back to mkdocs.yml; we mirror that.
+CONFIG_FILENAMES: tuple[str, ...] = ("properdocs.yml", "mkdocs.yml")
+
+
+def find_config(directory: Path) -> Path:
+    """Return the first of :data:`CONFIG_FILENAMES` that exists in *directory*.
+
+    Raises:
+        FileNotFoundError: If none of them exists.
+    """
+    for name in CONFIG_FILENAMES:
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate.resolve()
+    raise FileNotFoundError(
+        f"no {' or '.join(CONFIG_FILENAMES)} found in {directory.resolve()} "
+        "(use --config to name the file)"
+    )
+
+
 def load_config(mkdocs_yml: Path) -> MkDocsConfig:
     """Parse *mkdocs_yml* and return a validated :class:`MkDocsConfig`.
 
     Args:
-        mkdocs_yml: Absolute (or CWD-relative) path to ``mkdocs.yml``.
+        mkdocs_yml: Absolute (or CWD-relative) path to ``mkdocs.yml`` or
+            ``properdocs.yml`` (same format; see :func:`find_config`).
 
     Raises:
         FileNotFoundError: If *mkdocs_yml* does not exist.
         ConfigError: If required fields are absent or have invalid values.
     """
     mkdocs_yml = Path(mkdocs_yml).resolve()
+    cfg_name = mkdocs_yml.name  # named in error messages: mkdocs.yml or properdocs.yml
 
     if not mkdocs_yml.exists():
-        raise FileNotFoundError(f"mkdocs.yml not found: {mkdocs_yml}")
+        raise FileNotFoundError(f"config file not found: {mkdocs_yml}")
 
     with mkdocs_yml.open(encoding="utf-8") as fh:
         # B506 is suppressed below because _make_env_loader() returns a
@@ -172,22 +195,22 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
         raw: object = yaml.load(fh, Loader=_make_env_loader())  # noqa: S506  # nosec B506
 
     if not isinstance(raw, dict):
-        raise ConfigError("mkdocs.yml must be a YAML mapping at the top level.")
+        raise ConfigError(f"{cfg_name} must be a YAML mapping at the top level.")
 
     # --- site_name ---
     site_name = raw.get("site_name")
     if not isinstance(site_name, str) or not site_name.strip():
-        raise ConfigError("mkdocs.yml: 'site_name' is required and must be a non-empty string.")
+        raise ConfigError(f"{cfg_name}: 'site_name' is required and must be a non-empty string.")
 
     # --- nav (optional — some projects use awesome-pages or literate-nav plugins) ---
     nav = raw.get("nav")
     if nav is not None and (not isinstance(nav, list) or len(nav) == 0):
-        raise ConfigError("mkdocs.yml: 'nav' must be a non-empty list when present.")
+        raise ConfigError(f"{cfg_name}: 'nav' must be a non-empty list when present.")
 
     # --- docs_dir (optional; defaults to 'docs' relative to mkdocs.yml) ---
     raw_docs_dir = raw.get("docs_dir", "docs")
     if not isinstance(raw_docs_dir, str):
-        raise ConfigError("mkdocs.yml: 'docs_dir' must be a string.")
+        raise ConfigError(f"{cfg_name}: 'docs_dir' must be a string.")
     docs_dir = (mkdocs_yml.parent / raw_docs_dir).resolve()
 
     # --- site_url (optional) ---
@@ -201,13 +224,13 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
     if repo_url is not None:
         if not isinstance(repo_url, str) or not _REPO_URL_RE.match(repo_url):
             raise ConfigError(
-                "mkdocs.yml: 'repo_url' must be an http/https URL when provided."
+                f"{cfg_name}: 'repo_url' must be an http/https URL when provided."
             )
 
     # --- edit_uri (optional; sensible defaults for GitHub/GitLab) ---
     _raw_edit_uri = raw.get("edit_uri", _default_edit_uri(repo_url))
     if _raw_edit_uri is not None and not isinstance(_raw_edit_uri, str):
-        raise ConfigError("mkdocs.yml: 'edit_uri' must be a string when provided.")
+        raise ConfigError(f"{cfg_name}: 'edit_uri' must be a string when provided.")
     edit_uri: str | None = _raw_edit_uri or None
 
     # --- confluence (optional) ---
@@ -223,17 +246,17 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             raw_conf = extra.get("confluence")
     if raw_conf is not None:
         if not isinstance(raw_conf, dict):
-            raise ConfigError("mkdocs.yml: 'confluence' must be a mapping when present.")
+            raise ConfigError(f"{cfg_name}: 'confluence' must be a mapping when present.")
 
         base_url = raw_conf.get("base_url")
         if not isinstance(base_url, str) or not base_url.strip():
-            raise ConfigError("mkdocs.yml: 'confluence.base_url' is required and must be a non-empty string.")
+            raise ConfigError(f"{cfg_name}: 'confluence.base_url' is required and must be a non-empty string.")
 
         # Security: require HTTPS so credentials are never sent in plaintext.
         parsed_url = urlparse(base_url.strip())
         if parsed_url.scheme != "https":
             raise ConfigError(
-                "mkdocs.yml: 'confluence.base_url' must use HTTPS (got "
+                f"{cfg_name}: 'confluence.base_url' must use HTTPS (got "
                 f"{parsed_url.scheme!r}). Plain HTTP would transmit credentials in "
                 "cleartext."
             )
@@ -246,7 +269,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
         _is_atlassian = host == "atlassian.net" or host.endswith(".atlassian.net")
         if not _is_atlassian and not allow_any_host:
             raise ConfigError(
-                f"mkdocs.yml: 'confluence.base_url' host {host!r} is not an "
+                f"{cfg_name}: 'confluence.base_url' host {host!r} is not an "
                 "Atlassian Cloud domain (*.atlassian.net). If you are using a "
                 "self-hosted Confluence instance, add 'allow_any_host: true' under "
                 "the 'confluence:' block to acknowledge this."
@@ -263,13 +286,13 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
 
         if not space_key and not parent_page_id:
             raise ConfigError(
-                "mkdocs.yml: 'confluence.space_key' or 'confluence.parent_page_id' is required. "
+                f"{cfg_name}: 'confluence.space_key' or 'confluence.parent_page_id' is required. "
                 "Provide at least one so the publisher can locate the target space."
             )
 
         email = raw_conf.get("email")
         if not isinstance(email, str) or not email.strip():
-            raise ConfigError("mkdocs.yml: 'confluence.email' is required and must be a non-empty string.")
+            raise ConfigError(f"{cfg_name}: 'confluence.email' is required and must be a non-empty string.")
 
         # Token lookup order: YAML value → CONFLUENCE_API_TOKEN env → MK2CONF_TOKEN env
         token: str = raw_conf.get("token") or ""
@@ -289,7 +312,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
                     candidate.relative_to(docs_dir)
                 except ValueError:
                     raise ConfigError(
-                        f"mkdocs.yml: 'confluence.changelog' path {cl_str!r} "
+                        f"{cfg_name}: 'confluence.changelog' path {cl_str!r} "
                         "escapes docs_dir. The path must be relative to the docs directory."
                     ) from None
                 changelog_file = cl_str
@@ -303,7 +326,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             exclude_properties = tuple(str(k) for k in raw_exclude)
         else:
             raise ConfigError(
-                "mkdocs.yml: 'confluence.exclude_properties' must be a list of "
+                f"{cfg_name}: 'confluence.exclude_properties' must be a list of "
                 f"front matter keys, got {type(raw_exclude).__name__}."
             )
 
@@ -311,7 +334,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
         raw_preview = raw_conf.get("attachment_preview", False)
         if not isinstance(raw_preview, bool):
             raise ConfigError(
-                "mkdocs.yml: 'confluence.attachment_preview' must be a boolean, "
+                f"{cfg_name}: 'confluence.attachment_preview' must be a boolean, "
                 f"got {type(raw_preview).__name__}."
             )
         attachment_preview = raw_preview
@@ -325,7 +348,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             isinstance(ext, str) and ext.strip().lstrip(".") for ext in raw_excl_att
         ):
             raise ConfigError(
-                "mkdocs.yml: 'confluence.exclude_attachments' must be a list of "
+                f"{cfg_name}: 'confluence.exclude_attachments' must be a list of "
                 "file extensions (e.g. ['.yml', '.yaml'])."
             )
         exclude_attachments = tuple(
@@ -336,7 +359,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
         raw_children = raw_conf.get("children_macro", True)
         if not isinstance(raw_children, bool):
             raise ConfigError(
-                "mkdocs.yml: 'confluence.children_macro' must be a boolean, "
+                f"{cfg_name}: 'confluence.children_macro' must be a boolean, "
                 f"got {type(raw_children).__name__}."
             )
         children_macro = raw_children
@@ -347,18 +370,18 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
         raw_admonitions = raw_conf.get("admonitions", {})
         if not isinstance(raw_admonitions, dict):
             raise ConfigError(
-                "mkdocs.yml: 'confluence.admonitions' must be a mapping of "
+                f"{cfg_name}: 'confluence.admonitions' must be a mapping of "
                 f"custom kind to built-in kind, got {type(raw_admonitions).__name__}."
             )
         admonitions: dict[str, str] = {}
         for key, value in raw_admonitions.items():
             if not isinstance(key, str) or not key.strip():
                 raise ConfigError(
-                    "mkdocs.yml: 'confluence.admonitions' keys must be non-empty strings."
+                    f"{cfg_name}: 'confluence.admonitions' keys must be non-empty strings."
                 )
             if not isinstance(value, str) or not value.strip():
                 raise ConfigError(
-                    f"mkdocs.yml: 'confluence.admonitions.{key}' must be a non-empty "
+                    f"{cfg_name}: 'confluence.admonitions.{key}' must be a non-empty "
                     "string naming a built-in admonition kind (e.g. 'tip', 'warning')."
                 )
             # Admonition kinds are case-insensitive in Markdown; normalise both sides.
