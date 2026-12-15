@@ -523,8 +523,13 @@ def _print_prune_preview(
         print("Prune: skipped — --prune needs parent_page_id")
         return
 
+    from mkdocs_to_confluence.publisher.changelog import changelog_page_ids
     from mkdocs_to_confluence.publisher.client import ConfluenceClient, ConfluenceError
-    from mkdocs_to_confluence.publisher.executor import find_orphan_pages, published_page_ids
+    from mkdocs_to_confluence.publisher.executor import (
+        find_orphan_pages,
+        published_page_ids,
+        resolve_existing_page_ids,
+    )
     from mkdocs_to_confluence.publisher.planner import TitleConflictError, plan_publish
 
     print("Prune: looking up pages under parent_page_id (read-only)...")
@@ -534,7 +539,9 @@ def _print_prune_preview(
             plan, _ = plan_publish(
                 nav_nodes, client, config, conf_config, space_id=space_id, quiet=True,
             )
-            orphans = find_orphan_pages(client, root_page_id, published_page_ids(plan))
+            resolve_existing_page_ids(plan, client, space_id=space_id, root_page_id=root_page_id)
+            keep = published_page_ids(plan) | changelog_page_ids(config, conf_config, client, space_id)
+            orphans = find_orphan_pages(client, root_page_id, keep)
     except (ConfluenceError, TitleConflictError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)

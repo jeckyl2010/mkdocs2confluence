@@ -2582,3 +2582,88 @@ def test_dry_run_prune_skips_without_api_calls(
         mock_cls.assert_not_called()
 
     assert message in capsys.readouterr().out
+
+
+def _write_preview_config(tmp_path: Path, files: dict[str, str], extra: str) -> Path:
+    docs = tmp_path / "docs"
+    for rel, body in files.items():
+        (docs / rel).parent.mkdir(parents=True, exist_ok=True)
+        (docs / rel).write_text(body, encoding="utf-8")
+    config_file = tmp_path / "mkdocs.yml"
+    config_file.write_text(
+        "site_name: Test\ndocs_dir: docs\n"
+        "confluence:\n"
+        "  base_url: https://example.atlassian.net\n"
+        "  space_key: TECH\n"
+        "  email: user@example.com\n"
+        "  token: tok\n"
+        "  parent_page_id: ROOT\n" + extra,
+        encoding="utf-8",
+    )
+    return config_file
+
+
+def _preview_client(pages: dict[str, dict[str, object]], descendants: list[DescendantPage]) -> MagicMock:
+    client = _dry_run_client()
+    client.find_page.side_effect = lambda sid, title: pages.get(title)
+    client.get_descendant_pages.return_value = descendants
+    return client
+
+
+def _run_prune_preview(config_file: Path, client: MagicMock) -> None:
+    from unittest.mock import patch
+
+    from mkdocs_to_confluence.cli import main
+
+    with patch("mkdocs_to_confluence.publisher.client.ConfluenceClient", return_value=client):
+        main(["publish", "--config", str(config_file), "--dry-run", "--prune"])
+
+
+def test_dry_run_prune_keeps_page_renamed_by_title_prefix(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    config_file = _write_preview_config(
+        tmp_path, {"home.md": "# Home\n"}, '  title_prefix: "Acme — "\nnav:\n  - Home: home.md\n'
+    )
+    client = _preview_client(
+        {"Home": {"id": "1", "parentId": "ROOT", "version": {"number": 1}}}, [DescendantPage("1", "Home")]
+    )
+
+    _run_prune_preview(config_file, client)
+
+    assert "no orphaned pages would be moved to the trash" in capsys.readouterr().out
+    client.update_page.assert_not_called()
+
+
+def test_dry_run_prune_keeps_page_a_folder_action_reuses(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """'Sub' lost its index.md; nested under a section page it becomes a stub that reuses the old page."""
+    config_file = _write_preview_config(
+        tmp_path,
+        {"guide/index.md": "# Guide\n", "guide/sub/a.md": "# A\n"},
+        "nav:\n  - Guide:\n      - guide/index.md\n      - Sub:\n          - A: guide/sub/a.md\n",
+    )
+    client = _preview_client(
+        {
+            "Guide": {"id": "4", "version": {"number": 1}},
+            "Sub": {"id": "5", "version": {"number": 1}},
+        },
+        [DescendantPage("4", "Guide"), DescendantPage("5", "Sub")],
+    )
+
+    _run_prune_preview(config_file, client)
+
+    assert "no orphaned pages would be moved to the trash" in capsys.readouterr().out
+    client.create_page.assert_not_called()
+
+
+def test_dry_run_prune_keeps_changelog_page(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    config_file = _write_preview_config(
+        tmp_path,
+        {"home.md": "# Home\n", "CHANGELOG.md": "## 2026-12-01\n\nChange.\n"},
+        "  changelog: CHANGELOG.md\nnav:\n  - Home: home.md\n",
+    )
+    client = _preview_client(
+        {"What's New": {"id": "CL", "version": {"number": 1}}}, [DescendantPage("CL", "What's New")]
+    )
+
+    _run_prune_preview(config_file, client)
+
+    assert "no orphaned pages would be moved to the trash" in capsys.readouterr().out
