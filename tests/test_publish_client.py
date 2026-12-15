@@ -659,19 +659,8 @@ def test_get_descendant_pages_returns_current_pages() -> None:
     assert pages == [DescendantPage("10", "T10"), DescendantPage("11", "T11")]
 
 
-def test_get_descendant_pages_sends_integer_depth() -> None:
+def test_get_descendant_pages_sends_integer_depth_when_paginating() -> None:
     """Regression for #57: depth=all is rejected by Confluence Cloud (HTTP 400)."""
-    transport = _MockTransport(_json_response({"results": [], "_links": {}}))
-    with ConfluenceClient(_make_config()) as client:
-        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
-        client.get_descendant_pages("99")
-    params = transport.requests[0].url.params
-    assert transport.requests[0].url.path == "/wiki/api/v2/pages/99/descendants"
-    assert params["depth"] == "5"
-    assert params["limit"] == "250"
-
-
-def test_get_descendant_pages_paginates_with_integer_depth() -> None:
     page1 = {
         "results": [_desc("10")],
         "_links": {"next": "/wiki/api/v2/pages/99/descendants?cursor=abc&depth=5"},
@@ -683,6 +672,10 @@ def test_get_descendant_pages_paginates_with_integer_depth() -> None:
         pages = client.get_descendant_pages("99")
     assert [p.id for p in pages] == ["10", "11"]
     assert len(transport.requests) == 2
+    first = transport.requests[0].url
+    assert first.path == "/wiki/api/v2/pages/99/descendants"
+    assert first.params["depth"] == "5"
+    assert first.params["limit"] == "250"
     follow_up = transport.requests[1].url
     assert follow_up.path == "/wiki/api/v2/pages/99/descendants"
     assert follow_up.params["cursor"] == "abc"

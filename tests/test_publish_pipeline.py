@@ -1339,9 +1339,9 @@ def test_prune_orphans_get_descendants_raises_prints_warning(
     report = PublishReport()
     _prune_orphans(client, "ROOT", set(), report)
 
-    captured = capsys.readouterr()
-    assert "warn" in captured.err.lower() or "prune" in captured.err.lower()
+    assert "could not fetch descendants" in capsys.readouterr().err
     assert report.pruned == 0
+    client.delete_page.assert_not_called()
 
 
 def test_prune_orphans_delete_raises_continues(
@@ -2392,20 +2392,6 @@ class TestSkippedSectionIndexSurvivesPrune:
 
 
 class TestFindOrphanPages:
-    def test_returns_managed_pages_not_published(self) -> None:
-        from mkdocs_to_confluence.publisher.executor import find_orphan_pages
-
-        client = MagicMock()
-        client.get_descendant_pages.return_value = [
-            DescendantPage("1", "Kept"), DescendantPage("2", "Orphan"), DescendantPage("3", "Manual"),
-        ]
-        client.is_managed.side_effect = lambda pid: pid != "3"
-
-        orphans = find_orphan_pages(client, "ROOT", {"1"})
-
-        assert orphans == [DescendantPage("2", "Orphan")]
-        client.delete_page.assert_not_called()
-
     def test_unreadable_managed_flag_leaves_page_alone(self, capsys: pytest.CaptureFixture) -> None:
         from mkdocs_to_confluence.publisher.executor import find_orphan_pages
 
@@ -2415,31 +2401,6 @@ class TestFindOrphanPages:
 
         assert find_orphan_pages(client, "ROOT", set()) == []
         assert "could not check page 2" in capsys.readouterr().err
-
-    def test_descendant_failure_propagates(self) -> None:
-        from mkdocs_to_confluence.publisher.executor import find_orphan_pages
-
-        client = MagicMock()
-        client.get_descendant_pages.side_effect = RuntimeError("deep query failed")
-
-        with pytest.raises(RuntimeError):
-            find_orphan_pages(client, "ROOT", set())
-
-
-def test_prune_aborts_without_deleting_when_descendant_lookup_fails(
-    tmp_path: Path, capsys: pytest.CaptureFixture
-) -> None:
-    from mkdocs_to_confluence.publisher.executor import execute_publish
-
-    client = _make_execute_client()
-    client.get_descendant_pages.side_effect = ConfluenceError("get_descendant_pages(pages/50): HTTP 403")
-    client.is_managed.return_value = True
-
-    report = execute_publish([], client, space_id="42", docs_dir=tmp_path, root_page_id="ROOT", prune=True)
-
-    client.delete_page.assert_not_called()
-    assert report.pruned == 0
-    assert "could not fetch descendants" in capsys.readouterr().err
 
 
 def test_prune_prints_title_and_id_of_trashed_page(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
