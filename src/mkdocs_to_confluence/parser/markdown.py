@@ -678,6 +678,7 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
                     item_text = task_m.group("rest")
                 i += 1
                 # Collect continuation and indented sub-list lines.
+                text_lines = [item_text]
                 sub_lines: list[str] = []
                 while i < len(lines) and lines[i].strip():
                     cont = lines[i]
@@ -692,8 +693,10 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
                     ) or sub_lines:
                         sub_lines.append(cont)
                     else:
-                        item_text = item_text.rstrip() + " " + cont.strip()
+                        text_lines.append(cont.strip())
                     i += 1
+                if len(text_lines) > 1:
+                    item_text = _join_lines([ln.rstrip() for ln in text_lines], math)
                 _sub: list[_Token] = []
                 if sub_lines:
                     _ind = min(len(ln) - len(ln.lstrip()) for ln in sub_lines if ln.strip())
@@ -724,6 +727,7 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
                 item_text = om.group("text")
                 i += 1
                 # Collect continuation and indented sub-list lines.
+                text_lines_ord = [item_text]
                 sub_lines_ord: list[str] = []
                 while i < len(lines) and lines[i].strip():
                     cont = lines[i]
@@ -738,8 +742,10 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
                     ) or sub_lines_ord:
                         sub_lines_ord.append(cont)
                     else:
-                        item_text = item_text.rstrip() + " " + cont.strip()
+                        text_lines_ord.append(cont.strip())
                     i += 1
+                if len(text_lines_ord) > 1:
+                    item_text = _join_lines([ln.rstrip() for ln in text_lines_ord], math)
                 _sub_ord: list[_Token] = []
                 if sub_lines_ord:
                     _ind_ord = min(len(ln) - len(ln.lstrip()) for ln in sub_lines_ord if ln.strip())
@@ -1711,8 +1717,27 @@ def _paragraph_node(
             parts.append(stripped[:-1] + "<br>")
         else:
             parts.append(stripped)
-    text = " ".join(parts)
+    text = _join_lines(parts, math)
     return Paragraph(children=_parse_inline(text, fn_map=fn_map, math=math))
+
+
+def _join_lines(lines: list[str], math: ArithmatexConfig | None) -> str:
+    """Join paragraph or list item *lines* with spaces, but keep line breaks inside inline math.
+
+    A TeX ``%`` comment runs to the end of its line, so joining a formula's
+    lines would comment out the rest of it.
+    """
+    text = "\n".join(lines)
+    if math is None:
+        return text.replace("\n", " ")
+    out: list[str] = []
+    last = 0
+    for start, end in _inline_math_spans(text, math):
+        out.append(text[last:start].replace("\n", " "))
+        out.append(text[start:end])
+        last = end
+    out.append(text[last:].replace("\n", " "))
+    return "".join(out)
 
 
 # ── Anchor generation ─────────────────────────────────────────────────────────

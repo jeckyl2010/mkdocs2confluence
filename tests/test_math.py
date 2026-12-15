@@ -308,6 +308,27 @@ def test_compile_page_formula_does_not_span_a_heading(tmp_path: Path) -> None:
     assert '<a href="https://example.com">docs</a>' in xhtml
 
 
+def test_compile_page_keeps_line_breaks_in_inline_math(tmp_path: Path) -> None:
+    """Issue #72: joining lines must not pull the next line into a % comment."""
+    xhtml = _page(
+        tmp_path,
+        "markdown_extensions:\n  - pymdownx.arithmatex\n",
+        "Sum $a % comment\nb + c$ and\nmore.\n",
+    )
+    assert xhtml == "<p>Sum <code>$a % comment\nb + c$</code> and more.</p>\n"
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+def test_compile_page_keeps_line_breaks_in_inline_math_in_list_item(tmp_path: Path, marker: str) -> None:
+    """Issue #72: a list item's continuation lines keep the newline inside math."""
+    xhtml = _page(
+        tmp_path,
+        "markdown_extensions:\n  - pymdownx.arithmatex\n",
+        f"{marker} Sum $a % c\n  b + c$ and\n  more.\n",
+    )
+    assert "<code>$a % c\nb + c$</code> and more." in xhtml
+
+
 def test_compile_page_without_arithmatex_keeps_old_behaviour(tmp_path: Path) -> None:
     xhtml = _page(tmp_path, "", "Price $5 and $10.\n")
     assert xhtml == "<p>Price $5 and $10.</p>\n"
