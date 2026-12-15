@@ -615,7 +615,7 @@ def _cmd_publish(args: argparse.Namespace) -> None:
             _print_prune_preview(config, conf_config, all_nav_nodes, partial=partial)
         return
 
-    from mkdocs_to_confluence.publisher.changelog import publish_changelog
+    from mkdocs_to_confluence.publisher.changelog import changelog_page_ids, publish_changelog
     from mkdocs_to_confluence.publisher.client import ConfluenceClient, ConfluenceError
     from mkdocs_to_confluence.publisher.executor import execute_publish
     from mkdocs_to_confluence.publisher.planner import TitleConflictError, plan_publish
@@ -637,12 +637,14 @@ def _cmd_publish(args: argparse.Namespace) -> None:
                 nav_nodes, client, config, conf_config,
                 space_id=space_id, quiet=args.quiet, full_nav_nodes=all_nav_nodes,
             )
+            prune = getattr(args, "prune", False) and not partial
             report = execute_publish(
                 plan, client, dry_run=False, space_id=space_id,
                 space_key=conf_config.space_key,
                 docs_dir=config.docs_dir, full_width=conf_config.full_width,
                 root_page_id=conf_config.parent_page_id,
-                prune=getattr(args, "prune", False) and not partial,
+                prune=prune,
+                keep_page_ids=changelog_page_ids(config, conf_config, client, space_id) if prune else frozenset(),
                 quiet=args.quiet,
             )
             # Changelog is a pinned top-level page independent of the nav —

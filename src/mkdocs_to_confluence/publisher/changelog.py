@@ -50,6 +50,18 @@ def changelog_title(config: MkDocsConfig, conf_config: ConfluenceConfig) -> str 
     return _published_changelog_title(config.docs_dir / conf_config.changelog_file, conf_config.title_prefix)
 
 
+def changelog_page_ids(
+    config: MkDocsConfig, conf_config: ConfluenceConfig, client: ConfluenceClient, space_id: str
+) -> frozenset[str]:
+    """Return the ID of the existing changelog page, if any, which ``--prune`` must keep.
+
+    A changelog page once published through ``nav:`` carries the managed stamp.
+    """
+    title = changelog_title(config, conf_config)
+    page = client.find_page(space_id, title) if title is not None else None
+    return frozenset({str(page["id"])} if page is not None else ())
+
+
 def publish_changelog(
     config: MkDocsConfig,
     conf_config: ConfluenceConfig,

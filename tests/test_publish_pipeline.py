@@ -2482,6 +2482,30 @@ def _dry_run_client() -> MagicMock:
     return client
 
 
+def test_prune_keeps_changelog_page_once_published_through_nav(tmp_path: Path) -> None:
+    """The changelog page carries the managed stamp if it was ever in nav:; prune must not trash it."""
+    from unittest.mock import patch
+
+    from mkdocs_to_confluence.cli import main
+
+    config_file = _write_prune_config(tmp_path)
+    (tmp_path / "docs" / "CHANGELOG.md").write_text("## 2026-12-01\n\nChange.\n", encoding="utf-8")
+    config_file.write_text(config_file.read_text(encoding="utf-8") + "  changelog: CHANGELOG.md\n", encoding="utf-8")
+    client = _dry_run_client()
+    client.find_page.side_effect = (
+        lambda sid, title: {"id": "CL", "version": {"number": 1}} if title == "What's New" else None
+    )
+    client.create_page.side_effect = lambda sid, title, body, *, parent_id=None: {"id": f"new-{title}"}
+    client.list_attachments.return_value = {}
+    client.get_descendant_pages.return_value = [DescendantPage("CL", "What's New")]
+
+    with patch("mkdocs_to_confluence.publisher.client.ConfluenceClient", return_value=client):
+        main(["publish", "--config", str(config_file), "--prune", "--quiet"])
+
+    client.delete_page.assert_not_called()
+    assert client.update_page.call_args.args[:2] == ("CL", "What's New")
+
+
 def test_dry_run_prune_lists_pages_without_writing(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     from unittest.mock import patch
 

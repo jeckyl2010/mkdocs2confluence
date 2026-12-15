@@ -352,9 +352,13 @@ def execute_publish(
     full_width: bool = True,
     root_page_id: str | None = None,
     prune: bool = False,
+    keep_page_ids: frozenset[str] = frozenset(),
     quiet: bool = False,
 ) -> PublishReport:
-    """Execute the publish plan."""
+    """Execute the publish plan.
+
+    ``--prune`` keeps the pages the plan publishes or keeps and *keep_page_ids*.
+    """
     report = PublishReport()
 
     if dry_run:
@@ -404,7 +408,7 @@ def execute_publish(
         )
 
     if prune and root_page_id:
-        _prune_orphans(client, root_page_id, published_page_ids(plan), report, quiet=quiet)
+        _prune_orphans(client, root_page_id, published_page_ids(plan) | keep_page_ids, report, quiet=quiet)
 
     return report
 
