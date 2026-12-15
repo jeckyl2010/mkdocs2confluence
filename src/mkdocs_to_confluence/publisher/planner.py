@@ -72,7 +72,7 @@ def _read_source(page: NavNode) -> str | None:
         return None
     try:
         return page.source_path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 

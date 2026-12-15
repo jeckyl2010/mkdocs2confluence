@@ -269,6 +269,22 @@ def test_link_to_skipped_page_uses_its_current_unprefixed_title(tmp_path: Path) 
     assert link_map["guide.md"] == "Guide" and link_map["home.md"] == "Acme — Home"
 
 
+def test_undecodable_unselected_page_does_not_stop_planning(tmp_path: Path) -> None:
+    """A file outside the selection with invalid UTF-8 must not stop the selected page."""
+    docs = tmp_path / "docs"
+    home = _page(docs, "home.md", "Home", body="# Home\n")
+    broken = _page(docs, "broken.md", "Broken")
+    (docs / "broken.md").write_bytes(b"\xff\xfe not utf-8")
+    client = _plan_client()
+    client.find_page.return_value = None
+
+    plan, _ = plan_publish(
+        [home], client, _config(docs), _conf(PREFIX), space_id="42", quiet=True, full_nav_nodes=[home, broken]
+    )
+
+    assert [a.title for a in plan] == ["Acme — Home"]
+
+
 # ── Title warnings ────────────────────────────────────────────────────────────
 
 
