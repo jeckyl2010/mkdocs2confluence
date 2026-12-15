@@ -301,6 +301,50 @@ def test_plan_publish_prints_duplicate_warning_without_failing(
     assert "[warn] 2 pages publish as 'Same'" in capsys.readouterr().err
 
 
+def test_nav_page_sharing_the_changelog_title_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """publish_changelog finds its page by title, so a nav page with that title is overwritten."""
+    docs = tmp_path / "docs"
+    nav = [_page(docs, "news.md", "What's New")]
+    (docs / "CHANGELOG.md").write_text("## 2026-12-01\n\nChange.\n", encoding="utf-8")
+
+    plan_publish(
+        nav, _plan_client(), _config(docs), _conf(changelog_file="CHANGELOG.md"), space_id="42", quiet=True
+    )
+
+    err = capsys.readouterr().err
+    assert "[warn] 2 pages publish as 'What's New'" in err
+    assert "news.md" in err and "the changelog" in err
+
+
+def test_overlong_changelog_title_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "CHANGELOG.md").write_text(f"---\ntitle: {'x' * 250}\n---\n\nChange.\n", encoding="utf-8")
+
+    plan_publish(
+        [], _plan_client(), _config(docs), _conf(PREFIX, changelog_file="CHANGELOG.md"), space_id="42", quiet=True
+    )
+
+    assert "title of the changelog is 257 characters" in capsys.readouterr().err
+
+
+def test_dry_run_warns_when_nav_page_shares_the_changelog_title(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "news.md").write_text("# News\n", encoding="utf-8")
+    (docs / "CHANGELOG.md").write_text("## 2026-12-01\n\nChange.\n", encoding="utf-8")
+    yml = _write_yml(tmp_path, "  changelog: CHANGELOG.md\nnav:\n  - \"What's New\": news.md\n")
+    from mkdocs_to_confluence.cli import main
+
+    main(["publish", "--config", str(yml), "--dry-run"])
+
+    assert "2 pages publish as 'What's New'" in capsys.readouterr().err
+
+
 # ── Migration: rename in place ────────────────────────────────────────────────
 
 

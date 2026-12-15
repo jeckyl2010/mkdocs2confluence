@@ -596,10 +596,12 @@ def _cmd_publish(args: argparse.Namespace) -> None:
             detail = f"{child_count} direct children" if matched.is_section else "leaf page"
             print(f"Section matched: '{matched.title}' ({node_kind}, {detail})")
 
+        from mkdocs_to_confluence.publisher.changelog import changelog_title
         from mkdocs_to_confluence.publisher.titles import published_title, title_warnings
 
         prefix = conf_config.title_prefix
-        for warning in title_warnings(all_nav_nodes, prefix):
+        cl_title = changelog_title(config, conf_config)
+        for warning in title_warnings(all_nav_nodes, prefix, cl_title):
             print(f"  [warn] {warning}", file=sys.stderr)
         final_titles = build_link_map(all_nav_nodes, prefix)
         pages = flat_pages(nav_nodes)
@@ -607,10 +609,7 @@ def _cmd_publish(args: argparse.Namespace) -> None:
         for page in pages:
             title = final_titles.get(page.docs_path or "", published_title(page.title, prefix))
             print(f"  {page.docs_path} → '{title}'")
-        if conf_config.changelog_file:
-            from mkdocs_to_confluence.publisher.changelog import _extract_title
-            cl_path = config.docs_dir / conf_config.changelog_file
-            cl_title = published_title(_extract_title(cl_path) or "What's New", prefix)
+        if cl_title is not None:
             print(f"  {conf_config.changelog_file} → '{cl_title}'  (changelog, top-level)")
         if getattr(args, "prune", False):
             _print_prune_preview(config, conf_config, all_nav_nodes, partial=partial)

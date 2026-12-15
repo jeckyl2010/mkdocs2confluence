@@ -13,6 +13,7 @@ from mkdocs_to_confluence.loader.config import ConfluenceConfig, MkDocsConfig
 from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.loader.page import PageLoadError
 from mkdocs_to_confluence.preprocess.frontmatter import _FRONT_MATTER_RE
+from mkdocs_to_confluence.publisher.changelog import changelog_title
 from mkdocs_to_confluence.publisher.digest import page_content_hash
 from mkdocs_to_confluence.publisher.models import PageAction
 from mkdocs_to_confluence.publisher.titles import (
@@ -163,7 +164,7 @@ def plan_publish(
     all_nodes = full_nav_nodes if full_nav_nodes is not None else nav_nodes
     prefix = conf_config.title_prefix
     link_map = build_link_map(all_nodes, prefix)
-    for warning in title_warnings(all_nodes, prefix):
+    for warning in title_warnings(all_nodes, prefix, changelog_title(config, conf_config)):
         print(f"  [warn] {warning}", file=sys.stderr)
     if not quiet:
         print("Planning...")
