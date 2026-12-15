@@ -86,7 +86,7 @@ confluence:
 
 - The prefix applies to pages, section index pages, folders and the changelog page, and internal links point at the prefixed titles. It is used verbatim (keep the trailing space).
 - The nav, `preview`, `pdf` and `--section` / `--page` matching keep the plain nav titles. `publish --dry-run` lists the final titles.
-- A publish warns, without failing, when two pages end up with the same final title (they would overwrite each other) or a title is over Confluence's 255-character limit.
+- A publish and `publish --dry-run` warn, without failing, when two pages, the changelog page included, end up with the same final title (they would overwrite each other) or a title is over Confluence's 255-character limit.
 
 **Turning the prefix on for an existing space.** When the prefixed page does not exist yet, mk2conf looks for the page under its old, unprefixed title and renames it in place, so it keeps its ID, history, comments and inbound links. It does so only when that page was created by mk2conf (it carries the managed stamp) and sits where the page belongs (under the expected parent). Any other page with that title is left alone and a new prefixed page is created; a note says why.
 
@@ -96,6 +96,7 @@ Limits:
 - Pages published at the space root (no `parent_page_id`) have no parent to check, so they are not renamed.
 - Only unprefixed → prefixed is migrated. Changing one prefix to another, or removing it, publishes new pages; the old ones become orphans that `--prune` deletes (losing their history), so rename them by hand first if you need to keep it.
 - Run a full publish to migrate; a page is renamed only on the run that publishes it.
+- When a page's new title is another page's old title (nav titles `Guide` and `Acme — Guide` with prefix `Acme — `), both would write the same page, so the publish may stop before writing anything and name the page to rename by hand.
 
 #### Self-hosted Confluence (`allow_any_host`)
 

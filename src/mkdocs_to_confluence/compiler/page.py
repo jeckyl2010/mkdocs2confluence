@@ -8,7 +8,7 @@ from mkdocs_to_confluence.ir.nodes import ChildrenMacro, FrontMatter, SourceFoot
 from mkdocs_to_confluence.loader.config import DEFAULT_EXCLUDE_ATTACHMENTS, MkDocsConfig
 from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.loader.page import PageLoadError, load_page
-from mkdocs_to_confluence.parser.markdown import parse, parse_inline
+from mkdocs_to_confluence.parser.markdown import math_spans, parse, parse_inline
 from mkdocs_to_confluence.preprocess.abbrevs import (
     extract_abbreviations,
     strip_abbreviation_defs,
@@ -77,7 +77,9 @@ def compile_page(
     abbrevs = extract_abbreviations(preprocessed)
     preprocessed = strip_abbreviation_defs(preprocessed)
     link_defs = collect_link_defs(preprocessed)
-    preprocessed = expand_link_refs(preprocessed, link_defs)
+    # Formulas keep their source: [1][2] in $A[1][2]$ is not a reference link.
+    skip = math_spans(preprocessed, config.arithmatex) if config.arithmatex else []
+    preprocessed = expand_link_refs(preprocessed, link_defs, skip)
     preprocessed = strip_link_defs(preprocessed)
     ir_nodes = parse(preprocessed, math=config.arithmatex)
     ir_nodes = strip_links_in_admonition_titles(ir_nodes, node.docs_path or "")

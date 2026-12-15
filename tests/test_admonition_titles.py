@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
+from mkdocs_to_confluence.compiler.page import compile_page
 from mkdocs_to_confluence.ir.nodes import Admonition, Section, TextNode
+from mkdocs_to_confluence.loader.config import load_config
+from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.transforms.admonition_titles import (
     strip_links_in_admonition_titles,
 )
@@ -60,6 +67,30 @@ def test_image_in_title_not_mangled() -> None:
     nodes = (_adm("look ![alt](img.png)"),)
     out = strip_links_in_admonition_titles(nodes, "index.md")
     assert out[0].title == "look ![alt](img.png)"
+
+
+@pytest.mark.parametrize(
+    ("title", "expected", "warns"),
+    [
+        ("\\[x\\]\\(y\\)", "[x](y)", False),
+        ("`[x](y)` code", "[x](y) code", False),
+        ("keep \\d", "keep \\d", False),
+        ("C:\\\\[x](y)", "C:\\x", True),
+        ("see [x](y)", "see x", True),
+    ],
+)
+def test_compile_page_keeps_literal_link_syntax_in_title(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], title: str, expected: str, warns: bool
+) -> None:
+    """Issue #73: escaped brackets or a code span are literal text, not a link."""
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "mkdocs.yml").write_text("site_name: Test\n", encoding="utf-8")
+    page = tmp_path / "docs" / "index.md"
+    page.write_text(f'!!! note "{title}"\n    Body.\n', encoding="utf-8")
+    node = NavNode(title="Index", docs_path="index.md", source_path=page, level=0)
+    xhtml = compile_page(node, load_config(tmp_path / "mkdocs.yml"), quiet=True).xhtml
+    assert f'<ac:parameter ac:name="title">{expected}</ac:parameter>' in xhtml
+    assert ("link in admonition title" in capsys.readouterr().err) == warns
 
 
 class TestCustomAdmonitionKinds:

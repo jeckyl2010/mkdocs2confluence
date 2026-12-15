@@ -366,7 +366,9 @@ class Admonition(IRNode):
                      ``"success"``, ``"failure"``, ``"bug"``, ``"example"``,
                      ``"quote"``, ``"abstract"``.
         title:       Custom title override, or ``None`` to use the default
-                     title for ``kind``.
+                     title for ``kind``.  The parser keeps a backslash before
+                     a literal ``\\ [ ] ( )``; the admonition-title transform
+                     removes it.
         children:    Block nodes that form the admonition body.
         collapsible: ``True`` when opened with ``???`` (collapsed by default)
                      or ``???+`` (expanded by default).

@@ -52,6 +52,7 @@ import contextlib
 import html
 import re
 import textwrap
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Union
 
@@ -272,17 +273,30 @@ _ADMONITION_RE = re.compile(
     r"""^[ ]{0,3}(?P<marker>!{3}|\?{3}\+?)\s+(?P<kind>[\w-]+)(?:\s+(?P<q>["'])(?P<title>.*?)(?P=q))?\s*$"""
 )
 
+# Characters of Markdown link syntax, escaped in admonition titles when literal.
+_LINK_CHAR_RE = re.compile(r"[\\\[\]()]")
+
 # Matches a Material for MkDocs content tab opener:  === "Label"
 _TAB_RE = re.compile(r'^===\s+["\'](?P<label>[^"\']*)["\']$')
 
-def _strip_md_inline(text: str, math: ArithmatexConfig | None) -> str:
+def _strip_md_inline(
+    text: str, math: ArithmatexConfig | None, *, escape_links: bool = False
+) -> str:
     """Remove inline Markdown formatting markers from a plain-text string.
 
     Used for titles that land in ``ac:parameter`` elements (plain text only).
     ``**bold**`` → ``bold``, ``*italic*`` → ``italic``, etc.  Code spans keep
     their content as written, a backslash escape becomes its character, and
     inline math keeps its source; none of them is read for formatting markers.
+
+    With *escape_links*, the ``\\ [ ] ( )`` those three produce keep a backslash
+    in front, so a later transform can tell a literal ``[x](y)`` from a link
+    (see :mod:`~mkdocs_to_confluence.transforms.admonition_titles`).
     """
+
+    def literal(s: str) -> str:
+        return _LINK_CHAR_RE.sub(r"\\\g<0>", s) if escape_links else s
+
     out: list[str] = []
     i = 0
     n = len(text)
@@ -291,11 +305,11 @@ def _strip_md_inline(text: str, math: ArithmatexConfig | None) -> str:
         if end is not None:
             if text[i] == "`":
                 ticks = _backtick_run(text, i)
-                out.append(text[i:end] if end == i + ticks else text[i + ticks : end - ticks])
+                out.append(literal(text[i:end] if end == i + ticks else text[i + ticks : end - ticks]))
             elif text[i] == "\\" and end == i + 2:
-                out.append(text[i + 1])
+                out.append(literal(text[i + 1]))
             else:
-                out.append(text[i:end])
+                out.append(literal(text[i:end]))
             i = end
             continue
         marker = next((m for m in ("**", "__", "*", "_") if text.startswith(m, i)), None)
@@ -304,7 +318,7 @@ def _strip_md_inline(text: str, math: ArithmatexConfig | None) -> str:
             first = _skip_protected(text, start, math) or start + 1
             close = _find_closer(text, marker, first, math)
             if close != -1:
-                out.append(_strip_md_inline(text[start:close], math))
+                out.append(_strip_md_inline(text[start:close], math, escape_links=escape_links))
                 i = close + len(marker)
                 continue
         out.append(text[i])
@@ -575,7 +589,7 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
             kind = adm_m.group("kind")
             title = adm_m.group("title")    # None if no quoted title given
             if title is not None:
-                title = _strip_md_inline(title, math)
+                title = _strip_md_inline(title, math, escape_links=True)
             collapsible = marker.startswith("?")
             expanded = marker == "???+"
             i += 1
@@ -677,6 +691,7 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
                     item_text = task_m.group("rest")
                 i += 1
                 # Collect continuation and indented sub-list lines.
+                text_lines = [item_text]
                 sub_lines: list[str] = []
                 while i < len(lines) and lines[i].strip():
                     cont = lines[i]
@@ -691,8 +706,10 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
                     ) or sub_lines:
                         sub_lines.append(cont)
                     else:
-                        item_text = item_text.rstrip() + " " + cont.strip()
+                        text_lines.append(cont.strip())
                     i += 1
+                if len(text_lines) > 1:
+                    item_text = _join_lines([ln.rstrip() for ln in text_lines], math)
                 _sub: list[_Token] = []
                 if sub_lines:
                     _ind = min(len(ln) - len(ln.lstrip()) for ln in sub_lines if ln.strip())
@@ -723,6 +740,7 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
                 item_text = om.group("text")
                 i += 1
                 # Collect continuation and indented sub-list lines.
+                text_lines_ord = [item_text]
                 sub_lines_ord: list[str] = []
                 while i < len(lines) and lines[i].strip():
                     cont = lines[i]
@@ -737,8 +755,10 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
                     ) or sub_lines_ord:
                         sub_lines_ord.append(cont)
                     else:
-                        item_text = item_text.rstrip() + " " + cont.strip()
+                        text_lines_ord.append(cont.strip())
                     i += 1
+                if len(text_lines_ord) > 1:
+                    item_text = _join_lines([ln.rstrip() for ln in text_lines_ord], math)
                 _sub_ord: list[_Token] = []
                 if sub_lines_ord:
                     _ind_ord = min(len(ln) - len(ln.lstrip()) for ln in sub_lines_ord if ln.strip())
@@ -822,25 +842,7 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
         para_lines: list[str] = []
         while i < len(lines):
             current = lines[i]
-            if not current.strip():
-                break
-            if _HEADING_RE.match(current):
-                break
-            if _FENCE_OPEN_RE.match(current):
-                break
-            if _ADMONITION_RE.match(current):
-                break
-            if _HR_RE.match(current):
-                break
-            if current.startswith("> ") or current == ">":
-                break
-            if _BULLET_RE.match(current) and not _BULLET_RE.match(current).group("indent"):  # type: ignore[union-attr]
-                break
-            if _ORDERED_RE.match(current) and not _ORDERED_RE.match(current).group("indent"):  # type: ignore[union-attr]
-                break
-            if current.strip().startswith("|"):
-                break
-            if _TAB_RE.match(current):
+            if not current.strip() or _interrupts_paragraph(current):
                 break
             para_lines.append(current)
             i += 1
@@ -848,6 +850,30 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
             tokens.append(_ParagraphToken(lines=para_lines))
 
     return tokens
+
+
+def _single_line_block(line: str) -> bool:
+    """Return whether *line* is a heading, a rule, or a fence, admonition or tab opener.
+
+    Inline text never runs on from such a line into the next one.
+    """
+    return any(
+        rx.match(line) for rx in (_HEADING_RE, _FENCE_OPEN_RE, _ADMONITION_RE, _HR_RE, _TAB_RE)
+    )
+
+
+def _interrupts_paragraph(line: str) -> bool:
+    """Return whether *line* starts a block, so it ends the paragraph before it."""
+    bullet = _BULLET_RE.match(line)
+    ordered = _ORDERED_RE.match(line)
+    return (
+        _single_line_block(line)
+        or line.startswith("> ")
+        or line == ">"
+        or (bullet is not None and not bullet.group("indent"))
+        or (ordered is not None and not ordered.group("indent"))
+        or line.strip().startswith("|")
+    )
 
 
 # ── Info-string parser ────────────────────────────────────────────────────────
@@ -1110,6 +1136,84 @@ def _match_math_block(
     groups = m.groupdict()
     source = groups.get("math") or groups.get("math2") or groups.get("math3") or ""
     return _MathBlockToken(source=source, raw=raw.rstrip()), end
+
+
+def math_spans(text: str, math: ArithmatexConfig) -> list[tuple[int, int]]:
+    """Return the ``(start, end)`` offsets of each math formula in *text*.
+
+    Lets text-level preprocessing leave formulas alone.  Lines are grouped the
+    way the parser groups paragraphs: a run of non-blank lines, broken before a
+    line that starts a block and after a heading, fence or admonition line.
+    Each group is a block formula when it matches as one, after removing its
+    first line's indent; otherwise it is scanned for inline math.
+    """
+    spans: list[tuple[int, int]] = []
+    lines = text.split("\n")
+    offset = 0
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip():
+            offset += len(lines[i]) + 1
+            i += 1
+            continue
+        end = i + 1
+        if _is_quote_line(lines[i]):
+            while end < len(lines) and _is_quote_line(lines[end]):
+                end += 1
+            spans.extend(_quoted_math_spans(lines[i:end], offset, math))
+            offset += sum(len(ln) + 1 for ln in lines[i:end])
+            i = end
+            continue
+        if not _single_line_block(lines[i]):
+            while end < len(lines) and lines[end].strip() and not _interrupts_paragraph(lines[end]):
+                end += 1
+        chunk = "\n".join(lines[i:end])
+        indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+        dedented = [ln[len(indent):] if ln.startswith(indent) else ln for ln in lines[i:end]]
+        if _match_math_block(dedented, 0, math) is not None:
+            spans.append((offset, offset + len(chunk)))
+        else:
+            spans.extend((offset + s, offset + e) for s, e in _inline_math_spans(chunk, math))
+        offset += len(chunk) + 1
+        i = end
+    return spans
+
+
+def _is_quote_line(line: str) -> bool:
+    """Return whether *line* belongs to a blockquote, as the parser reads one."""
+    return line.startswith("> ") or line == ">"
+
+
+def _quoted_math_spans(lines: list[str], offset: int, math: ArithmatexConfig) -> list[tuple[int, int]]:
+    """Return the math offsets in blockquote *lines*, which start at *offset* in the page.
+
+    The parser removes the ``> `` markers and parses the body on its own, so
+    the formulas are found in that body and mapped back to page offsets.
+    """
+    body: list[str] = []
+    pos: list[int] = []  # pos[k] is the page offset of the body's character k
+    at = offset
+    for ln in lines:
+        cut = 2 if ln.startswith("> ") else len(ln)
+        body.append(ln[cut:])
+        pos.extend(range(at + cut, at + len(ln) + 1))  # the line's text and its newline
+        at += len(ln) + 1
+    return [(pos[s], pos[e - 1] + 1) for s, e in math_spans("\n".join(body), math) if e > s]
+
+
+def _inline_math_spans(text: str, math: ArithmatexConfig) -> Iterator[tuple[int, int]]:
+    """Yield the ``(start, end)`` offsets of each inline formula in *text*.
+
+    Code spans and escapes are skipped, so a ``$`` inside them opens nothing.
+    """
+    i = 0
+    while i < len(text):
+        span = _match_inline_math(text, i, math)
+        if span is not None:
+            yield i, span[1]
+            i = span[1]
+        else:
+            i = _skip_protected(text, i, math) or i + 1
 
 
 def _skip_protected(text: str, i: int, math: ArithmatexConfig | None) -> int | None:
@@ -1655,8 +1759,27 @@ def _paragraph_node(
             parts.append(stripped[:-1] + "<br>")
         else:
             parts.append(stripped)
-    text = " ".join(parts)
+    text = _join_lines(parts, math)
     return Paragraph(children=_parse_inline(text, fn_map=fn_map, math=math))
+
+
+def _join_lines(lines: list[str], math: ArithmatexConfig | None) -> str:
+    """Join paragraph or list item *lines* with spaces, but keep line breaks inside inline math.
+
+    A TeX ``%`` comment runs to the end of its line, so joining a formula's
+    lines would comment out the rest of it.
+    """
+    text = "\n".join(lines)
+    if math is None:
+        return text.replace("\n", " ")
+    out: list[str] = []
+    last = 0
+    for start, end in _inline_math_spans(text, math):
+        out.append(text[last:start].replace("\n", " "))
+        out.append(text[start:end])
+        last = end
+    out.append(text[last:].replace("\n", " "))
+    return "".join(out)
 
 
 # ── Anchor generation ─────────────────────────────────────────────────────────

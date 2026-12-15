@@ -67,17 +67,25 @@ def build_link_map(nav_nodes: list[NavNode], prefix: str = "") -> dict[str, str]
     }
 
 
-def title_warnings(nav_nodes: list[NavNode], prefix: str = "") -> list[str]:
+def title_warnings(
+    nav_nodes: list[NavNode], prefix: str = "", changelog_title: str | None = None
+) -> list[str]:
     """Return warnings about published titles that Confluence cannot hold apart.
 
     Two pages with the same final title resolve to the same Confluence page,
     so one overwrites the other; titles over :data:`TITLE_MAX_LENGTH` are
-    rejected by Confluence.
+    rejected by Confluence. *changelog_title*, the changelog page's final
+    title, is checked alongside the nav titles.
     """
+    entries = [
+        (f"section '{node.title}'" if node.is_section else str(node.docs_path), title)
+        for node, title in _published_nodes(nav_nodes, prefix)
+    ]
+    if changelog_title is not None:
+        entries.append(("the changelog", changelog_title))
     by_title: dict[str, list[str]] = defaultdict(list)
     warnings: list[str] = []
-    for node, title in _published_nodes(nav_nodes, prefix):
-        origin = f"section '{node.title}'" if node.is_section else str(node.docs_path)
+    for origin, title in entries:
         by_title[title].append(origin)
         if len(title) > TITLE_MAX_LENGTH:
             warnings.append(

@@ -23,12 +23,14 @@ Approach
 Code-span safety
 ----------------
 Substitutions are intentionally skipped inside inline code spans (`` `…` ``)
-to avoid mangling code examples that happen to use bracket notation.
+to avoid mangling code examples that happen to use bracket notation, and inside
+the math spans the caller passes, so ``$A[1][2]$`` keeps its source.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 # Definition line: [label]: url  or  [label]: url "title"
 # Allows up to three leading spaces (standard CommonMark rule).
@@ -56,11 +58,14 @@ def collect_link_defs(text: str) -> dict[str, str]:
     }
 
 
-def expand_link_refs(text: str, defs: dict[str, str]) -> str:
+def expand_link_refs(
+    text: str, defs: dict[str, str], skip: Sequence[tuple[int, int]] = ()
+) -> str:
     """Replace ``[text][label]`` and ``[text][]`` with ``[text](url)``.
 
-    Substitution is skipped inside inline code spans.  Unresolved references
-    are left unchanged so they can be handled gracefully downstream.
+    Substitution is skipped inside inline code spans and inside the
+    ``(start, end)`` offsets in *skip*, such as math formulas.  Unresolved
+    references are left unchanged so they can be handled gracefully downstream.
     """
     if not defs:
         return text
@@ -74,16 +79,19 @@ def expand_link_refs(text: str, defs: dict[str, str]) -> str:
         text_part = m.group("text")
         return f"[{text_part}]({url})"
 
-    # Process the document piece by piece, skipping code spans.
+    # Process the document piece by piece, skipping code spans and *skip*.
+    protected = sorted([m.span() for m in _CODE_SPAN_RE.finditer(text)] + list(skip))
     parts: list[str] = []
     last = 0
-    for code_m in _CODE_SPAN_RE.finditer(text):
-        # Expand in the non-code segment before this code span
-        segment = text[last : code_m.start()]
-        parts.append(_REF_LINK_RE.sub(_expand, segment))
-        # Emit the code span verbatim
-        parts.append(code_m.group(0))
-        last = code_m.end()
+    for start, end in protected:
+        if end <= last:
+            continue
+        start = max(start, last)
+        # Expand in the unprotected segment before this span
+        parts.append(_REF_LINK_RE.sub(_expand, text[last:start]))
+        # Emit the protected span verbatim
+        parts.append(text[start:end])
+        last = end
     # Expand in the remainder
     parts.append(_REF_LINK_RE.sub(_expand, text[last:]))
     return "".join(parts)

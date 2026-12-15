@@ -523,9 +523,14 @@ def _print_prune_preview(
         print("Prune: skipped — --prune needs parent_page_id")
         return
 
+    from mkdocs_to_confluence.publisher.changelog import changelog_page_ids
     from mkdocs_to_confluence.publisher.client import ConfluenceClient, ConfluenceError
-    from mkdocs_to_confluence.publisher.executor import find_orphan_pages, published_page_ids
-    from mkdocs_to_confluence.publisher.planner import plan_publish
+    from mkdocs_to_confluence.publisher.executor import (
+        find_orphan_pages,
+        published_page_ids,
+        resolve_existing_page_ids,
+    )
+    from mkdocs_to_confluence.publisher.planner import TitleConflictError, plan_publish
 
     print("Prune: looking up pages under parent_page_id (read-only)...")
     try:
@@ -534,8 +539,10 @@ def _print_prune_preview(
             plan, _ = plan_publish(
                 nav_nodes, client, config, conf_config, space_id=space_id, quiet=True,
             )
-            orphans = find_orphan_pages(client, root_page_id, published_page_ids(plan))
-    except ConfluenceError as exc:
+            resolve_existing_page_ids(plan, client, space_id=space_id, root_page_id=root_page_id)
+            keep = published_page_ids(plan) | changelog_page_ids(config, conf_config, client, space_id)
+            orphans = find_orphan_pages(client, root_page_id, keep)
+    except (ConfluenceError, TitleConflictError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -596,10 +603,12 @@ def _cmd_publish(args: argparse.Namespace) -> None:
             detail = f"{child_count} direct children" if matched.is_section else "leaf page"
             print(f"Section matched: '{matched.title}' ({node_kind}, {detail})")
 
+        from mkdocs_to_confluence.publisher.changelog import changelog_title
         from mkdocs_to_confluence.publisher.titles import published_title, title_warnings
 
         prefix = conf_config.title_prefix
-        for warning in title_warnings(all_nav_nodes, prefix):
+        cl_title = changelog_title(config, conf_config)
+        for warning in title_warnings(all_nav_nodes, prefix, cl_title):
             print(f"  [warn] {warning}", file=sys.stderr)
         final_titles = build_link_map(all_nav_nodes, prefix)
         pages = flat_pages(nav_nodes)
@@ -607,19 +616,16 @@ def _cmd_publish(args: argparse.Namespace) -> None:
         for page in pages:
             title = final_titles.get(page.docs_path or "", published_title(page.title, prefix))
             print(f"  {page.docs_path} → '{title}'")
-        if conf_config.changelog_file:
-            from mkdocs_to_confluence.publisher.changelog import _extract_title
-            cl_path = config.docs_dir / conf_config.changelog_file
-            cl_title = published_title(_extract_title(cl_path) or "What's New", prefix)
+        if cl_title is not None:
             print(f"  {conf_config.changelog_file} → '{cl_title}'  (changelog, top-level)")
         if getattr(args, "prune", False):
             _print_prune_preview(config, conf_config, all_nav_nodes, partial=partial)
         return
 
-    from mkdocs_to_confluence.publisher.changelog import publish_changelog
+    from mkdocs_to_confluence.publisher.changelog import changelog_page_ids, publish_changelog
     from mkdocs_to_confluence.publisher.client import ConfluenceClient, ConfluenceError
     from mkdocs_to_confluence.publisher.executor import execute_publish
-    from mkdocs_to_confluence.publisher.planner import plan_publish
+    from mkdocs_to_confluence.publisher.planner import TitleConflictError, plan_publish
 
     try:
         with ConfluenceClient(conf_config) as client:
@@ -638,12 +644,14 @@ def _cmd_publish(args: argparse.Namespace) -> None:
                 nav_nodes, client, config, conf_config,
                 space_id=space_id, quiet=args.quiet, full_nav_nodes=all_nav_nodes,
             )
+            prune = getattr(args, "prune", False) and not partial
             report = execute_publish(
                 plan, client, dry_run=False, space_id=space_id,
                 space_key=conf_config.space_key,
                 docs_dir=config.docs_dir, full_width=conf_config.full_width,
                 root_page_id=conf_config.parent_page_id,
-                prune=getattr(args, "prune", False) and not partial,
+                prune=prune,
+                keep_page_ids=changelog_page_ids(config, conf_config, client, space_id) if prune else frozenset(),
                 quiet=args.quiet,
             )
             # Changelog is a pinned top-level page independent of the nav —
@@ -653,7 +661,7 @@ def _cmd_publish(args: argparse.Namespace) -> None:
                 link_map=link_map,
                 space_key=conf_config.space_key, quiet=args.quiet,
             )
-    except ConfluenceError as exc:
+    except (ConfluenceError, TitleConflictError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
 

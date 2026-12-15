@@ -106,6 +106,44 @@ def _find_legacy_page(
     return legacy
 
 
+def _uses_stub_page(action: PageAction, root_page_id: str | None) -> bool:
+    """Return whether a folder action's parent is a page, so a stub page stands in.
+
+    Confluence folders cannot be nested under pages (e.g. a section-index page).
+    """
+    return not (action.parent_is_folder or action.parent_id == root_page_id)
+
+
+def _find_existing_folder(
+    action: PageAction,
+    client: ConfluenceClient,
+    space_id: str,
+    root_page_id: str | None,
+) -> str | None:
+    """Return the ID of the folder, or stub page, a folder action reuses (read-only)."""
+    if _uses_stub_page(action, root_page_id):
+        existing = client.find_page(space_id, action.title)
+        return str(existing["id"]) if existing is not None else None
+    # Parent is a Confluence folder, or this is a top-level section
+    # directly under the configured root page — use native folder API.
+    if action.parent_id is None:
+        return None
+    try:
+        existing_folder = client.find_folder_under(
+            action.parent_id,
+            action.title,
+            parent_is_folder=action.parent_is_folder,
+        )
+    except Exception as find_exc:
+        print(
+            f"  [warn] find_folder_under failed "
+            f"(parent_id={action.parent_id}): {find_exc}",
+            file=sys.stderr,
+        )
+        return None
+    return str(existing_folder["id"]) if existing_folder is not None else None
+
+
 def _execute_folder_action(
     action: PageAction,
     client: ConfluenceClient,
@@ -119,55 +157,35 @@ def _execute_folder_action(
     if action.page_id is not None:
         # Already found at plan time — reuse.
         report.updated += 1
-    elif action.parent_is_folder or action.parent_id == root_page_id:
-        # Parent is a Confluence folder, or this is a top-level section
-        # directly under the configured root page — use native folder API.
-        existing_folder = None
-        if action.parent_id is not None:
-            try:
-                existing_folder = client.find_folder_under(
-                    action.parent_id,
-                    action.title,
-                    parent_is_folder=action.parent_is_folder,
-                )
-            except Exception as find_exc:
-                print(
-                    f"  [warn] find_folder_under failed "
-                    f"(parent_id={action.parent_id}): {find_exc}",
-                    file=sys.stderr,
-                )
-        if existing_folder is not None:
-            action.page_id = str(existing_folder["id"])
-            report.updated += 1
-        else:
-            folder_parent = (
-                action.parent_id if action.parent_is_folder else None
-            )
-            folder = client.create_folder(
-                space_id, action.title, parent_id=folder_parent
-            )
-            action.page_id = str(folder["id"])
-            report.created += 1
-            if not quiet:
-                print(
-                    f"         folder id={action.page_id}"
-                    f"  parent_id={action.parent_id}"
-                    f"  parent_is_folder={action.parent_is_folder}"
-                )
-    else:
-        # Parent is a dynamically-created page (e.g. a section-index page).
-        # Confluence folders cannot be nested under pages — use a stub page.
+        return
+    stub = _uses_stub_page(action, root_page_id)
+    if stub:
         action.is_folder = False
-        existing = client.find_page(space_id, action.title)
-        if existing is not None:
-            action.page_id = str(existing["id"])
-            report.updated += 1
-        else:
-            stub = client.create_page(
-                space_id, action.title, "", parent_id=action.parent_id,
+    existing_id = _find_existing_folder(action, client, space_id, root_page_id)
+    if existing_id is not None:
+        action.page_id = existing_id
+        report.updated += 1
+    elif not stub:
+        folder_parent = (
+            action.parent_id if action.parent_is_folder else None
+        )
+        folder = client.create_folder(
+            space_id, action.title, parent_id=folder_parent
+        )
+        action.page_id = str(folder["id"])
+        report.created += 1
+        if not quiet:
+            print(
+                f"         folder id={action.page_id}"
+                f"  parent_id={action.parent_id}"
+                f"  parent_is_folder={action.parent_is_folder}"
             )
-            action.page_id = str(stub["id"])
-            report.created += 1
+    else:
+        stub_page = client.create_page(
+            space_id, action.title, "", parent_id=action.parent_id,
+        )
+        action.page_id = str(stub_page["id"])
+        report.created += 1
 
 
 def _execute_page_action(
@@ -352,9 +370,13 @@ def execute_publish(
     full_width: bool = True,
     root_page_id: str | None = None,
     prune: bool = False,
+    keep_page_ids: frozenset[str] = frozenset(),
     quiet: bool = False,
 ) -> PublishReport:
-    """Execute the publish plan."""
+    """Execute the publish plan.
+
+    ``--prune`` keeps the pages the plan publishes or keeps and *keep_page_ids*.
+    """
     report = PublishReport()
 
     if dry_run:
@@ -404,9 +426,39 @@ def execute_publish(
         )
 
     if prune and root_page_id:
-        _prune_orphans(client, root_page_id, published_page_ids(plan), report, quiet=quiet)
+        _prune_orphans(client, root_page_id, published_page_ids(plan) | keep_page_ids, report, quiet=quiet)
 
     return report
+
+
+def resolve_existing_page_ids(
+    plan: list[PageAction],
+    client: ConfluenceClient,
+    *,
+    space_id: str,
+    root_page_id: str | None,
+) -> None:
+    """Fill in the page IDs ``execute_publish`` would reuse, using read-only calls only.
+
+    Mirrors execution for the ``--dry-run --prune`` preview: a create renamed
+    in place under ``title_prefix``, and a folder action that reuses an
+    existing folder or page, get their ID only while the plan runs.
+    """
+    action_by_node: dict[int, PageAction] = {id(a.node): a for a in plan}
+    for action in plan:
+        if action.action == "skip":
+            continue
+        if action.page_id is None:
+            if action.is_folder:
+                if _uses_stub_page(action, root_page_id):
+                    action.is_folder = False
+                action.page_id = _find_existing_folder(action, client, space_id, root_page_id)
+            elif action.action == "create":
+                legacy = _find_legacy_page(action, client, space_id)
+                if legacy is not None:
+                    action.page_id = str(legacy["id"])
+        if action.node.is_section and action.page_id:
+            _wire_children(action, action_by_node)
 
 
 def published_page_ids(plan: list[PageAction]) -> set[str]:

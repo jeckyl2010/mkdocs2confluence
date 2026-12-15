@@ -8,6 +8,10 @@ to stderr so the author can adjust the source.
 
 Images (``![alt](src)``) are deliberately left untouched (negative lookbehind on
 ``!``). Reference-style links and autolinks are out of scope.
+
+The parser keeps a backslash in front of each ``\\ [ ] ( )`` that is literal text
+(an escape, a code span or math), so ``\\[x\\](y)`` is not a link; this
+transform removes those backslashes once links are gone.
 """
 
 from __future__ import annotations
@@ -19,8 +23,30 @@ from mkdocs_to_confluence.ir.nodes import Admonition, IRNode, walk
 from mkdocs_to_confluence.ir.treeutil import replace_nodes
 from mkdocs_to_confluence.transforms._kroki import warn as _warn
 
-# Inline Markdown link [text](target), but not an image (no leading '!').
-_LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)]+)\)")
+# A literal character the parser escaped, or an inline Markdown link [text](target)
+# that is not an image (no leading '!').
+_LINK_RE = re.compile(
+    r"\\[\\\[\]()]|(?<!!)\[((?:\\[\\\[\]()]|[^\]\\])+)\]\(((?:\\[\\\[\]()]|[^)\\])+)\)"
+)
+_ESCAPE_RE = re.compile(r"\\([\\\[\]()])")
+
+
+def _unescape(title: str) -> str:
+    return _ESCAPE_RE.sub(r"\1", title)
+
+
+def _strip_links(title: str) -> tuple[str, int]:
+    """Return *title* with each link replaced by its text, and the number of links."""
+    links = 0
+
+    def link_text(m: re.Match[str]) -> str:
+        nonlocal links
+        if m.group(1) is None:  # an escaped literal, unescaped below
+            return m.group(0)
+        links += 1
+        return m.group(1)
+
+    return _unescape(_LINK_RE.sub(link_text, title)), links
 
 
 def strip_links_in_admonition_titles(
@@ -29,7 +55,7 @@ def strip_links_in_admonition_titles(
     """Replace inline links in admonition titles with their link text.
 
     Emits a transpiler warning to stderr for each affected title. Returns the
-    original *nodes* unchanged when no title contained a link.
+    original *nodes* unchanged when no title contained a link or an escape.
     """
     replacements: dict[int, IRNode] = {}
 
@@ -37,13 +63,14 @@ def strip_links_in_admonition_titles(
         for node in walk(top):
             if not isinstance(node, Admonition) or node.title is None:
                 continue
-            new_title = _LINK_RE.sub(r"\1", node.title)
+            new_title, links = _strip_links(node.title)
             if new_title == node.title:
                 continue
-            _warn(
-                "link in admonition title not supported by Confluence "
-                f'(using link text): "{node.title}" in {page_path}'
-            )
+            if links:
+                _warn(
+                    "link in admonition title not supported by Confluence "
+                    f'(using link text): "{_unescape(node.title)}" in {page_path}'
+                )
             replacements[id(node)] = dataclasses.replace(node, title=new_title)
 
     if not replacements:

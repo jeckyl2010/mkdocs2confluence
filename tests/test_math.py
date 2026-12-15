@@ -274,6 +274,72 @@ def test_compile_page_protects_math_when_arithmatex_enabled(tmp_path: Path) -> N
     assert "<![CDATA[$$\nx_1 * y_1\n$$]]>" in xhtml
 
 
+@pytest.mark.parametrize(
+    ("body", "formula"),
+    [
+        ("$$A[1][2]$$\n", "$$A[1][2]$$"),
+        ("$$\nA[1][2]\n$$\n", "$$\nA[1][2]\n$$"),
+        ("!!! note\n    $$A[1][2]$$\n", "$$A[1][2]$$"),
+        ("Inline $A[1][2]$ and [ref][2].\n", "$A[1][2]$"),
+    ],
+)
+def test_compile_page_leaves_reference_links_in_math_alone(
+    tmp_path: Path, body: str, formula: str
+) -> None:
+    """Issue #71: a reference definition must not rewrite a formula's brackets."""
+    xhtml = _page(
+        tmp_path,
+        "markdown_extensions:\n  - pymdownx.arithmatex\n",
+        body + "\n[2]: https://example.com\n",
+    )
+    assert formula in xhtml
+    assert "(https://example.com)" not in xhtml
+    if "[ref]" in body:  # a reference outside the formula is still expanded
+        assert '<a href="https://example.com">ref</a>' in xhtml
+
+
+def test_compile_page_leaves_reference_links_in_quoted_math_alone(tmp_path: Path) -> None:
+    """Issue #71: a formula over blockquote lines is found after the markers are removed."""
+    xhtml = _page(
+        tmp_path,
+        "markdown_extensions:\n  - pymdownx.arithmatex\n",
+        "> Sum $A[1][2] % comment\n> b$ and [ref][2]\n\n[2]: https://example.com\n",
+    )
+    assert "$A[1][2] % comment" in xhtml
+    assert '<a href="https://example.com">ref</a>' in xhtml
+
+
+def test_compile_page_formula_does_not_span_a_heading(tmp_path: Path) -> None:
+    """Issue #71: a heading ends at its line, so no formula joins it to the next."""
+    xhtml = _page(
+        tmp_path,
+        "markdown_extensions:\n  - pymdownx.arithmatex\n",
+        "# Price $5\nsee [docs][2] and y$ z\n\n[2]: https://example.com\n",
+    )
+    assert '<a href="https://example.com">docs</a>' in xhtml
+
+
+def test_compile_page_keeps_line_breaks_in_inline_math(tmp_path: Path) -> None:
+    """Issue #72: joining lines must not pull the next line into a % comment."""
+    xhtml = _page(
+        tmp_path,
+        "markdown_extensions:\n  - pymdownx.arithmatex\n",
+        "Sum $a % comment\nb + c$ and\nmore.\n",
+    )
+    assert xhtml == "<p>Sum <code>$a % comment\nb + c$</code> and more.</p>\n"
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+def test_compile_page_keeps_line_breaks_in_inline_math_in_list_item(tmp_path: Path, marker: str) -> None:
+    """Issue #72: a list item's continuation lines keep the newline inside math."""
+    xhtml = _page(
+        tmp_path,
+        "markdown_extensions:\n  - pymdownx.arithmatex\n",
+        f"{marker} Sum $a % c\n  b + c$ and\n  more.\n",
+    )
+    assert "<code>$a % c\nb + c$</code> and more." in xhtml
+
+
 def test_compile_page_without_arithmatex_keeps_old_behaviour(tmp_path: Path) -> None:
     xhtml = _page(tmp_path, "", "Price $5 and $10.\n")
     assert xhtml == "<p>Price $5 and $10.</p>\n"

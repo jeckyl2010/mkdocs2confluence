@@ -39,6 +39,29 @@ def _extract_title(source_path: Path) -> str | None:
     return str(val).strip() if val else None
 
 
+def _published_changelog_title(changelog_path: Path, prefix: str) -> str:
+    return published_title(_extract_title(changelog_path) or "What's New", prefix)
+
+
+def changelog_title(config: MkDocsConfig, conf_config: ConfluenceConfig) -> str | None:
+    """Return the changelog page's published title, or ``None`` when no changelog is configured."""
+    if not conf_config.changelog_file:
+        return None
+    return _published_changelog_title(config.docs_dir / conf_config.changelog_file, conf_config.title_prefix)
+
+
+def changelog_page_ids(
+    config: MkDocsConfig, conf_config: ConfluenceConfig, client: ConfluenceClient, space_id: str
+) -> frozenset[str]:
+    """Return the ID of the existing changelog page, if any, which ``--prune`` must keep.
+
+    A changelog page once published through ``nav:`` carries the managed stamp.
+    """
+    title = changelog_title(config, conf_config)
+    page = client.find_page(space_id, title) if title is not None else None
+    return frozenset({str(page["id"])} if page is not None else ())
+
+
 def publish_changelog(
     config: MkDocsConfig,
     conf_config: ConfluenceConfig,
@@ -61,7 +84,7 @@ def publish_changelog(
         )
         return
 
-    title = published_title(_extract_title(changelog_path) or "What's New", conf_config.title_prefix)
+    title = _published_changelog_title(changelog_path, conf_config.title_prefix)
 
     node = NavNode(
         title=title,

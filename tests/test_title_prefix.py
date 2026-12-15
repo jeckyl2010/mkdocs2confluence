@@ -247,6 +247,44 @@ def test_section_preview_links_to_section_index_file(tmp_path: Path, monkeypatch
     assert 'href="index.html"' in (tmp_path / "site" / "setup.html").read_text(encoding="utf-8")
 
 
+def test_link_to_skipped_page_uses_its_current_unprefixed_title(tmp_path: Path) -> None:
+    """On the first prefixed run a skipped page keeps its old title, so links must use it."""
+    docs = tmp_path / "docs"
+    nav = [
+        _page(docs, "home.md", "Home", body="See [the guide](guide.md).\n"),
+        _page(docs, "guide.md", "Guide", body="---\nready: false\n---\n\n# Guide\n"),
+        _section("Admin", _page(docs, "admin/index.md", "Overview", body="---\nready: false\n---\n", level=1)),
+        _page(docs, "about.md", "About", body="See [admin](admin/index.md).\n"),
+    ]
+    old_pages = {"Guide": {"id": "7", "version": {"number": 1}}, "Admin": {"id": "8", "version": {"number": 1}}}
+    client = _plan_client()
+    client.find_page.side_effect = lambda sid, title: old_pages.get(title)
+    client.is_managed.return_value = True
+
+    plan, link_map = plan_publish(nav, client, _config(docs), _conf(PREFIX), space_id="42", quiet=True)
+
+    by_title = {a.title: a for a in plan}
+    assert 'ri:content-title="Guide"' in (by_title["Acme — Home"].xhtml or "")
+    assert 'ri:content-title="Admin"' in (by_title["Acme — About"].xhtml or "")
+    assert link_map["guide.md"] == "Guide" and link_map["home.md"] == "Acme — Home"
+
+
+def test_undecodable_unselected_page_does_not_stop_planning(tmp_path: Path) -> None:
+    """A file outside the selection with invalid UTF-8 must not stop the selected page."""
+    docs = tmp_path / "docs"
+    home = _page(docs, "home.md", "Home", body="# Home\n")
+    broken = _page(docs, "broken.md", "Broken")
+    (docs / "broken.md").write_bytes(b"\xff\xfe not utf-8")
+    client = _plan_client()
+    client.find_page.return_value = None
+
+    plan, _ = plan_publish(
+        [home], client, _config(docs), _conf(PREFIX), space_id="42", quiet=True, full_nav_nodes=[home, broken]
+    )
+
+    assert [a.title for a in plan] == ["Acme — Home"]
+
+
 # ── Title warnings ────────────────────────────────────────────────────────────
 
 
@@ -299,6 +337,50 @@ def test_plan_publish_prints_duplicate_warning_without_failing(
 
     assert len(plan) == 2
     assert "[warn] 2 pages publish as 'Same'" in capsys.readouterr().err
+
+
+def test_nav_page_sharing_the_changelog_title_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """publish_changelog finds its page by title, so a nav page with that title is overwritten."""
+    docs = tmp_path / "docs"
+    nav = [_page(docs, "news.md", "What's New")]
+    (docs / "CHANGELOG.md").write_text("## 2026-12-01\n\nChange.\n", encoding="utf-8")
+
+    plan_publish(
+        nav, _plan_client(), _config(docs), _conf(changelog_file="CHANGELOG.md"), space_id="42", quiet=True
+    )
+
+    err = capsys.readouterr().err
+    assert "[warn] 2 pages publish as 'What's New'" in err
+    assert "news.md" in err and "the changelog" in err
+
+
+def test_overlong_changelog_title_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "CHANGELOG.md").write_text(f"---\ntitle: {'x' * 250}\n---\n\nChange.\n", encoding="utf-8")
+
+    plan_publish(
+        [], _plan_client(), _config(docs), _conf(PREFIX, changelog_file="CHANGELOG.md"), space_id="42", quiet=True
+    )
+
+    assert "title of the changelog is 257 characters" in capsys.readouterr().err
+
+
+def test_dry_run_warns_when_nav_page_shares_the_changelog_title(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "news.md").write_text("# News\n", encoding="utf-8")
+    (docs / "CHANGELOG.md").write_text("## 2026-12-01\n\nChange.\n", encoding="utf-8")
+    yml = _write_yml(tmp_path, "  changelog: CHANGELOG.md\nnav:\n  - \"What's New\": news.md\n")
+    from mkdocs_to_confluence.cli import main
+
+    main(["publish", "--config", str(yml), "--dry-run"])
+
+    assert "2 pages publish as 'What's New'" in capsys.readouterr().err
 
 
 # ── Migration: rename in place ────────────────────────────────────────────────
@@ -411,6 +493,52 @@ def test_page_in_a_recreated_folder_is_recreated(tmp_path: Path) -> None:
     client.update_page.assert_not_called()
     assert client.create_page.call_args.args[1] == "Acme — A"
     assert client.create_page.call_args.kwargs["parent_id"] == folder.page_id
+
+
+def _conflict_yml(tmp_path: Path) -> Path:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    (docs / "acme-guide.md").write_text("# Acme guide\n", encoding="utf-8")
+    return _write_yml(
+        tmp_path,
+        "  parent_page_id: ROOT\n"
+        '  title_prefix: "Acme — "\n'
+        "nav:\n"
+        "  - Guide: guide.md\n"
+        '  - "Acme — Guide": acme-guide.md\n',
+    )
+
+
+def test_prefix_rename_onto_another_pages_old_title_stops_before_writing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """'Guide' becomes 'Acme — Guide', the old title of the page 'Acme — Guide' renames."""
+    from unittest.mock import patch
+
+    from mkdocs_to_confluence.cli import main
+    from mkdocs_to_confluence.publisher.models import DescendantPage
+
+    yml = _conflict_yml(tmp_path)
+    pages = {
+        "Guide": {"id": "1", "parentId": "ROOT", "version": {"number": 1}},
+        "Acme — Guide": {"id": "2", "parentId": "ROOT", "version": {"number": 1}},
+    }
+    client = _exec_client(pages, managed={"1", "2"})
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    client.get_space_id_from_page.return_value = "42"
+    client.get_content_hash.return_value = None
+    client.get_descendant_pages.return_value = [DescendantPage("1", "Guide"), DescendantPage("2", "Acme — Guide")]
+
+    with patch("mkdocs_to_confluence.publisher.client.ConfluenceClient", return_value=client), \
+         pytest.raises(SystemExit) as exc_info:
+        main(["publish", "--config", str(yml), "--prune"])
+
+    assert exc_info.value.code == 1
+    assert "both would write page 2" in capsys.readouterr().err
+    for write_call in (client.update_page, client.create_page, client.delete_page, client.create_folder):
+        write_call.assert_not_called()
 
 
 # ── Changelog ─────────────────────────────────────────────────────────────────
