@@ -52,6 +52,7 @@ import contextlib
 import html
 import re
 import textwrap
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Union
 
@@ -822,25 +823,7 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
         para_lines: list[str] = []
         while i < len(lines):
             current = lines[i]
-            if not current.strip():
-                break
-            if _HEADING_RE.match(current):
-                break
-            if _FENCE_OPEN_RE.match(current):
-                break
-            if _ADMONITION_RE.match(current):
-                break
-            if _HR_RE.match(current):
-                break
-            if current.startswith("> ") or current == ">":
-                break
-            if _BULLET_RE.match(current) and not _BULLET_RE.match(current).group("indent"):  # type: ignore[union-attr]
-                break
-            if _ORDERED_RE.match(current) and not _ORDERED_RE.match(current).group("indent"):  # type: ignore[union-attr]
-                break
-            if current.strip().startswith("|"):
-                break
-            if _TAB_RE.match(current):
+            if not current.strip() or _interrupts_paragraph(current):
                 break
             para_lines.append(current)
             i += 1
@@ -848,6 +831,30 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
             tokens.append(_ParagraphToken(lines=para_lines))
 
     return tokens
+
+
+def _single_line_block(line: str) -> bool:
+    """Return whether *line* is a heading, a rule, or a fence, admonition or tab opener.
+
+    Inline text never runs on from such a line into the next one.
+    """
+    return any(
+        rx.match(line) for rx in (_HEADING_RE, _FENCE_OPEN_RE, _ADMONITION_RE, _HR_RE, _TAB_RE)
+    )
+
+
+def _interrupts_paragraph(line: str) -> bool:
+    """Return whether *line* starts a block, so it ends the paragraph before it."""
+    bullet = _BULLET_RE.match(line)
+    ordered = _ORDERED_RE.match(line)
+    return (
+        _single_line_block(line)
+        or line.startswith("> ")
+        or line == ">"
+        or (bullet is not None and not bullet.group("indent"))
+        or (ordered is not None and not ordered.group("indent"))
+        or line.strip().startswith("|")
+    )
 
 
 # ── Info-string parser ────────────────────────────────────────────────────────
@@ -1110,6 +1117,55 @@ def _match_math_block(
     groups = m.groupdict()
     source = groups.get("math") or groups.get("math2") or groups.get("math3") or ""
     return _MathBlockToken(source=source, raw=raw.rstrip()), end
+
+
+def math_spans(text: str, math: ArithmatexConfig) -> list[tuple[int, int]]:
+    """Return the ``(start, end)`` offsets of each math formula in *text*.
+
+    Lets text-level preprocessing leave formulas alone.  Lines are grouped the
+    way the parser groups paragraphs: a run of non-blank lines, broken before a
+    line that starts a block and after a heading, fence or admonition line.
+    Each group is a block formula when it matches as one, after removing its
+    first line's indent; otherwise it is scanned for inline math.
+    """
+    spans: list[tuple[int, int]] = []
+    lines = text.split("\n")
+    offset = 0
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip():
+            offset += len(lines[i]) + 1
+            i += 1
+            continue
+        end = i + 1
+        if not _single_line_block(lines[i]):
+            while end < len(lines) and lines[end].strip() and not _interrupts_paragraph(lines[end]):
+                end += 1
+        chunk = "\n".join(lines[i:end])
+        indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+        dedented = [ln[len(indent):] if ln.startswith(indent) else ln for ln in lines[i:end]]
+        if _match_math_block(dedented, 0, math) is not None:
+            spans.append((offset, offset + len(chunk)))
+        else:
+            spans.extend((offset + s, offset + e) for s, e in _inline_math_spans(chunk, math))
+        offset += len(chunk) + 1
+        i = end
+    return spans
+
+
+def _inline_math_spans(text: str, math: ArithmatexConfig) -> Iterator[tuple[int, int]]:
+    """Yield the ``(start, end)`` offsets of each inline formula in *text*.
+
+    Code spans and escapes are skipped, so a ``$`` inside them opens nothing.
+    """
+    i = 0
+    while i < len(text):
+        span = _match_inline_math(text, i, math)
+        if span is not None:
+            yield i, span[1]
+            i = span[1]
+        else:
+            i = _skip_protected(text, i, math) or i + 1
 
 
 def _skip_protected(text: str, i: int, math: ArithmatexConfig | None) -> int | None:
