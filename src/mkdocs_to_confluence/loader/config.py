@@ -22,6 +22,21 @@ class ConfigError(ValueError):
 # they are source files (CI pipelines, tool configs), not reader-facing content.
 DEFAULT_EXCLUDE_ATTACHMENTS: tuple[str, ...] = (".yml", ".yaml")
 
+# How math is rendered on Confluence: "code" shows the TeX source, "kroki"
+# renders each formula to an SVG attachment through Kroki's TikZ endpoint.
+MATH_MODES: tuple[str, ...] = ("code", "kroki")
+
+
+@dataclass(frozen=True)
+class ArithmatexConfig:
+    """``pymdownx.arithmatex`` is enabled in ``markdown_extensions``.
+
+    The parser recognises the extension's default delimiters; only
+    ``smart_dollar`` is read from its options.
+    """
+
+    smart_dollar: bool = True  # ``$`` must hug its content: "$5 and $10" is not math
+
 
 @dataclass(frozen=True)
 class ConfluenceConfig:
@@ -49,6 +64,7 @@ class ConfluenceConfig:
     # {"value-driver": "tip"}.  Kinds absent here fall back to the built-in
     # mapping, then to "success".  Emitter owns the target vocabulary.
     admonitions: dict[str, str] = field(default_factory=dict)
+    math: str = "code"  # one of MATH_MODES
 
 
 @dataclass(frozen=True)
@@ -63,6 +79,8 @@ class MkDocsConfig:
     site_url: str | None = None  # e.g. "https://example.github.io/" — None means no published-page link
     confluence: ConfluenceConfig | None = None
     extra_styles: ExtraStyles | None = None
+    # Set when markdown_extensions enables pymdownx.arithmatex; None means no math syntax.
+    arithmatex: ArithmatexConfig | None = None
 
     def page_edit_url(self, docs_path: str) -> str | None:
         """Return the full edit URL for *docs_path*, or ``None`` if not configured."""
@@ -146,6 +164,36 @@ def _default_edit_uri(repo_url: str | None) -> str | None:
         return "edit/main/docs/"
     if hostname == "gitlab.com" or hostname.endswith(".gitlab.com") or "gitlab" in hostname:
         return "-/edit/master/docs/"
+    return None
+
+
+_ARITHMATEX = "pymdownx.arithmatex"
+
+
+def _arithmatex_config(raw_extensions: object) -> ArithmatexConfig | None:
+    """Return the arithmatex settings from a raw ``markdown_extensions`` value.
+
+    MkDocs accepts the value as a list of names or single-key mappings, or as one
+    mapping of name to options.  A ``smart_dollar`` that is not a bool falls back
+    to the extension's default.
+    """
+    entries: list[object]
+    if isinstance(raw_extensions, dict):
+        entries = [{k: v} for k, v in raw_extensions.items()]
+    elif isinstance(raw_extensions, list):
+        entries = list(raw_extensions)
+    else:
+        return None
+
+    for entry in entries:
+        if entry == _ARITHMATEX:
+            return ArithmatexConfig()
+        if isinstance(entry, dict) and _ARITHMATEX in entry:
+            options = entry[_ARITHMATEX]
+            if not isinstance(options, dict):
+                return ArithmatexConfig()
+            smart_dollar = options.get("smart_dollar", True)
+            return ArithmatexConfig(smart_dollar=smart_dollar if isinstance(smart_dollar, bool) else True)
     return None
 
 
@@ -387,6 +435,23 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             # Admonition kinds are case-insensitive in Markdown; normalise both sides.
             admonitions[key.strip().lower()] = value.strip().lower()
 
+        # math (optional) — how pymdownx.arithmatex formulas are rendered
+        raw_math = raw_conf.get("math", "code")
+        if raw_math not in MATH_MODES:
+            raise ConfigError(
+                f"{cfg_name}: 'confluence.math' must be one of "
+                f"{', '.join(MATH_MODES)}, got {raw_math!r}."
+            )
+        math = str(raw_math)
+        mermaid_render = str(raw_conf.get("mermaid_render", "kroki"))
+        # Formulas go to the Kroki server mermaid_render names; "none" names none.
+        if math == "kroki" and mermaid_render == "none":
+            raise ConfigError(
+                f"{cfg_name}: 'confluence.math: kroki' needs a Kroki server, but "
+                "'mermaid_render' is 'none'. Set 'mermaid_render: kroki:<url>' for your "
+                "own server, or 'mermaid_render: kroki' for the public kroki.io."
+            )
+
         confluence = ConfluenceConfig(
             base_url=base_url.rstrip("/"),
             space_key=space_key,
@@ -395,7 +460,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             parent_page_id=parent_page_id,
             full_width=bool(raw_conf.get("full_width", True)),
             nav_file=str(raw_conf.get("nav_file", ".pages")),
-            mermaid_render=str(raw_conf.get("mermaid_render", "kroki")),
+            mermaid_render=mermaid_render,
             github_repo=str(raw_conf["github_repo"]) if raw_conf.get("github_repo") else None,
             github_token=(str(raw_conf["github_token"]) if raw_conf.get("github_token")
                           else os.environ.get("GITHUB_TOKEN") or None),
@@ -407,6 +472,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             exclude_attachments=exclude_attachments,
             children_macro=children_macro,
             admonitions=admonitions,
+            math=math,
         )
 
     # --- extra_css (optional) ---
@@ -427,4 +493,5 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
         nav=nav,
         confluence=confluence,
         extra_styles=extra_styles,
+        arithmatex=_arithmatex_config(raw.get("markdown_extensions")),
     )

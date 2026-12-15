@@ -51,6 +51,8 @@ from mkdocs_to_confluence.ir.nodes import (
     LineBreakNode,
     LinkNode,
     ListItem,
+    MathBlock,
+    MathInlineNode,
     MermaidDiagram,
     OrderedList,
     Paragraph,
@@ -238,6 +240,8 @@ def _emit_node(node: IRNode) -> str:
         return _emit_mermaid(node)
     if isinstance(node, PlantUMLDiagram):
         return _emit_plantuml(node)
+    if isinstance(node, MathBlock):
+        return _emit_math_block(node)
     if isinstance(node, ContentTabs):
         return _emit_content_tabs(node)
     if isinstance(node, Expandable):
@@ -611,6 +615,31 @@ def _emit_plantuml(node: PlantUMLDiagram) -> str:
     )
 
 
+def _math_image(source: str, attachment_name: str, local_path: Path | None, align: str) -> str:
+    """An ``ac:image`` for a rendered formula, with the TeX source as its alt text."""
+    alt = html.escape(" ".join(source.split()))
+    align_attr = f' ac:align="{align}"' if align else ""
+    local_attr = f' data-local-path="{html.escape(str(local_path))}"' if local_path is not None else ""
+    filename = html.escape(attachment_name)
+    return (
+        f'<ac:image{align_attr} ac:alt="{alt}"{local_attr}>'
+        f'<ri:attachment ri:filename="{filename}"/></ac:image>'
+    )
+
+
+def _emit_math_block(node: MathBlock) -> str:
+    if node.attachment_name is not None:
+        return _math_image(node.source, node.attachment_name, node.local_path, "center") + "\n"
+    # Fallback: show the formula as written when it was not rendered.
+    safe = node.raw.replace("]]>", "]]]]><![CDATA[>")
+    return (
+        '<ac:structured-macro ac:name="code">\n'
+        '  <ac:parameter ac:name="language">text</ac:parameter>\n'
+        f"  <ac:plain-text-body><![CDATA[{safe}]]></ac:plain-text-body>\n"
+        "</ac:structured-macro>\n"
+    )
+
+
 def _emit_content_tabs(node: ContentTabs) -> str:
     # Degrade to a series of expand macros (one per tab)
     parts: list[str] = []
@@ -781,6 +810,11 @@ def _emit_inline(node: IRNode) -> str:
         styles = _options().styles
         style_attr = styles_to_attr(styles.code_inline) if styles else ""
         return f"<code{style_attr}>{html.escape(node.code)}</code>"
+    if isinstance(node, MathInlineNode):
+        if node.attachment_name is not None:
+            return _math_image(node.source, node.attachment_name, node.local_path, "")
+        # Fallback: the formula as written, delimiters included, as inline code.
+        return _emit_inline(CodeInlineNode(code=node.raw))
     if isinstance(node, LinkNode):
         return _emit_link(node)
     if isinstance(node, AttachmentPreview):

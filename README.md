@@ -130,6 +130,7 @@ confluence:
   attachment_preview: false          # default: false — inline PDF/Office previews
   exclude_attachments: [.yml, .yaml] # default — linked files of these types are never uploaded
   children_macro: true               # default: true — child page list on section index pages
+  math: code                         # "code" (default) | "kroki" — how pymdownx.arithmatex formulas render
   changelog: CHANGELOG.md           # optional: publish as a top-level "What's New" page
   exclude_properties:                # optional: front matter keys to hide from Page Properties
     - source_documents
@@ -143,6 +144,8 @@ confluence:
 `exclude_attachments` (list of file extensions, default `[.yml, .yaml]`) names linked local file types that are never uploaded as attachments, because they are source files (CI pipelines, tool configs) rather than reader-facing content. A link to such a file is published as its plain link text, and a warning names the file. Matching ignores case and the leading dot is optional. Set it to `[]` to upload every linked file type. Attachments already uploaded by earlier runs are not removed.
 
 `children_macro` (bool, default `true`) controls the native Children Display macro appended to section index pages (a nav section with an `index.md`). Set it to `false` to publish those pages without the auto-generated child page list; the change takes effect on the next publish.
+
+`math` (`code` or `kroki`, default `code`) applies when `markdown_extensions` enables `pymdownx.arithmatex`: `code` shows each formula as written, `kroki` renders it to an SVG through the Kroki server set by `mermaid_render` (so not with `mermaid_render: none`). See [Math](docs/features.md#math).
 
 The `confluence:` block is also accepted under `extra:` for MkDocs strict-mode compatibility. The API token is read from `token:` in `mkdocs.yml`, then `CONFLUENCE_API_TOKEN`, then `MK2CONF_TOKEN`.
 
