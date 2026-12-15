@@ -273,17 +273,30 @@ _ADMONITION_RE = re.compile(
     r"""^[ ]{0,3}(?P<marker>!{3}|\?{3}\+?)\s+(?P<kind>[\w-]+)(?:\s+(?P<q>["'])(?P<title>.*?)(?P=q))?\s*$"""
 )
 
+# Characters of Markdown link syntax, escaped in admonition titles when literal.
+_LINK_CHAR_RE = re.compile(r"[\\\[\]()]")
+
 # Matches a Material for MkDocs content tab opener:  === "Label"
 _TAB_RE = re.compile(r'^===\s+["\'](?P<label>[^"\']*)["\']$')
 
-def _strip_md_inline(text: str, math: ArithmatexConfig | None) -> str:
+def _strip_md_inline(
+    text: str, math: ArithmatexConfig | None, *, escape_links: bool = False
+) -> str:
     """Remove inline Markdown formatting markers from a plain-text string.
 
     Used for titles that land in ``ac:parameter`` elements (plain text only).
     ``**bold**`` → ``bold``, ``*italic*`` → ``italic``, etc.  Code spans keep
     their content as written, a backslash escape becomes its character, and
     inline math keeps its source; none of them is read for formatting markers.
+
+    With *escape_links*, the ``\\ [ ] ( )`` those three produce keep a backslash
+    in front, so a later transform can tell a literal ``[x](y)`` from a link
+    (see :mod:`~mkdocs_to_confluence.transforms.admonition_titles`).
     """
+
+    def literal(s: str) -> str:
+        return _LINK_CHAR_RE.sub(r"\\\g<0>", s) if escape_links else s
+
     out: list[str] = []
     i = 0
     n = len(text)
@@ -292,11 +305,11 @@ def _strip_md_inline(text: str, math: ArithmatexConfig | None) -> str:
         if end is not None:
             if text[i] == "`":
                 ticks = _backtick_run(text, i)
-                out.append(text[i:end] if end == i + ticks else text[i + ticks : end - ticks])
+                out.append(literal(text[i:end] if end == i + ticks else text[i + ticks : end - ticks]))
             elif text[i] == "\\" and end == i + 2:
-                out.append(text[i + 1])
+                out.append(literal(text[i + 1]))
             else:
-                out.append(text[i:end])
+                out.append(literal(text[i:end]))
             i = end
             continue
         marker = next((m for m in ("**", "__", "*", "_") if text.startswith(m, i)), None)
@@ -305,7 +318,7 @@ def _strip_md_inline(text: str, math: ArithmatexConfig | None) -> str:
             first = _skip_protected(text, start, math) or start + 1
             close = _find_closer(text, marker, first, math)
             if close != -1:
-                out.append(_strip_md_inline(text[start:close], math))
+                out.append(_strip_md_inline(text[start:close], math, escape_links=escape_links))
                 i = close + len(marker)
                 continue
         out.append(text[i])
@@ -576,7 +589,7 @@ def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
             kind = adm_m.group("kind")
             title = adm_m.group("title")    # None if no quoted title given
             if title is not None:
-                title = _strip_md_inline(title, math)
+                title = _strip_md_inline(title, math, escape_links=True)
             collapsible = marker.startswith("?")
             expanded = marker == "???+"
             i += 1
