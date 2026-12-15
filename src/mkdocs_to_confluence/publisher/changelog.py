@@ -13,6 +13,7 @@ from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.preprocess.frontmatter import _FRONT_MATTER_RE
 from mkdocs_to_confluence.publisher.digest import page_content_hash
 from mkdocs_to_confluence.publisher.executor import upload_assets
+from mkdocs_to_confluence.publisher.titles import published_title
 
 if TYPE_CHECKING:
     from mkdocs_to_confluence.loader.config import ConfluenceConfig, MkDocsConfig
@@ -60,7 +61,7 @@ def publish_changelog(
         )
         return
 
-    title = _extract_title(changelog_path) or "What's New"
+    title = published_title(_extract_title(changelog_path) or "What's New", conf_config.title_prefix)
 
     node = NavNode(
         title=title,

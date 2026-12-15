@@ -2372,6 +2372,34 @@ class TestSkippedSectionIndexSurvivesPrune:
         assert any(a.is_folder and a.title == "Guide" for a in plan)  # folder fallback unchanged
         client.delete_page.assert_not_called()
 
+    def test_unprefixed_section_page_is_kept_under_new_prefix(self, tmp_path: Path) -> None:
+        from mkdocs_to_confluence.publisher.executor import execute_publish
+
+        docs = tmp_path / "docs"
+        docs.mkdir()
+        index_src = docs / "index.md"
+        index_src.write_text("---\nready: false\n---\n\n# Guide\n", encoding="utf-8")
+
+        client = _make_execute_client()
+        # Only the unprefixed page exists: the prefix was just turned on.
+        client.find_page.side_effect = (
+            lambda sid, title: {"id": "700", "version": {"number": 2}} if title == "Guide" else None
+        )
+        client.get_descendant_pages.return_value = [DescendantPage("700", "Guide")]
+        client.is_managed.return_value = True
+
+        conf_config = dataclasses.replace(
+            _make_conf_config(), parent_page_id="ROOT", title_prefix="Acme - "
+        )
+        plan, _ = plan_publish(
+            [self._section(docs, index_src)], client, _make_config(docs), conf_config,
+            space_id="42", quiet=True,
+        )
+        execute_publish(plan, client, space_id="42", docs_dir=docs, root_page_id="ROOT", prune=True, quiet=True)
+
+        assert [a.action for a in plan if a.page_id == "700"] == ["skip"]
+        client.delete_page.assert_not_called()
+
     def test_no_kept_action_when_section_page_absent(self, tmp_path: Path) -> None:
         docs = tmp_path / "docs"
         docs.mkdir()

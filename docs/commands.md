@@ -71,8 +71,30 @@ mk2conf publish [--config PATH] [--page PATH] [--section SECTION] [--dry-run] [-
 | `space_key` | ✅* | Target space key, e.g. `TECH`. Required unless `parent_page_id` is set. |
 | `parent_page_id` | ✅* | Root parent page ID. Required unless `space_key` is set. |
 | `full_width` | *(true)* | Apply full-width layout to every published page. |
+| `title_prefix` | *("")* | Text prepended to every published page and folder title — see [below](#title-prefix-title_prefix). |
 | `changelog` | *(none)* | Path to a Markdown file (relative to `docs_dir`) to publish as a top-level "What's New" page on every run (full and partial). |
 | `allow_any_host` | *(false)* | Set `true` for self-hosted Confluence — see below. |
+
+#### Title prefix (`title_prefix`)
+
+Confluence page titles must be unique across a whole space, and mk2conf finds its pages by title, so a `Getting Started` page in a shared space can collide with someone else's. `title_prefix` scopes every title mk2conf publishes:
+
+```yaml
+confluence:
+  title_prefix: "Acme — "   # "Getting Started" publishes as "Acme — Getting Started"
+```
+
+- The prefix applies to pages, section index pages, folders and the changelog page, and internal links point at the prefixed titles. It is used verbatim (keep the trailing space).
+- The nav, `preview`, `pdf` and `--section` / `--page` matching keep the plain nav titles. `publish --dry-run` lists the final titles.
+
+**Turning the prefix on for an existing space.** When the prefixed page does not exist yet, mk2conf looks for the page under its old, unprefixed title and renames it in place, so it keeps its ID, history, comments and inbound links. It does so only when that page was created by mk2conf (it carries the managed stamp) and sits where the page belongs (under the expected parent). Any other page with that title is left alone and a new prefixed page is created; a note says why.
+
+Limits:
+
+- **Only pages are renamed.** Folders cannot be renamed through the Confluence API, and empty stub pages (sections without an `index.md` nested under a section index page) and the changelog page are not stamped as managed. mk2conf creates prefixed copies of them, and the pages inside a folder or stub are recreated in the new one. Delete the old folders and stubs by hand; `--prune` trashes the old managed pages (losing their history).
+- Pages published at the space root (no `parent_page_id`) have no parent to check, so they are not renamed.
+- Only unprefixed → prefixed is migrated. Changing one prefix to another, or removing it, publishes new pages; the old ones become orphans that `--prune` deletes (losing their history), so rename them by hand first if you need to keep it.
+- Run a full publish to migrate; a page is renamed only on the run that publishes it.
 
 #### Self-hosted Confluence (`allow_any_host`)
 

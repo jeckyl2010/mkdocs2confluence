@@ -65,6 +65,9 @@ class ConfluenceConfig:
     # mapping, then to "success".  Emitter owns the target vocabulary.
     admonitions: dict[str, str] = field(default_factory=dict)
     math: str = "code"  # one of MATH_MODES
+    # Prepended verbatim to every published page and folder title, e.g. "Acme — ".
+    # "" publishes nav titles as they are.
+    title_prefix: str = ""
 
 
 @dataclass(frozen=True)
@@ -451,6 +454,16 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
                 "'mermaid_render' is 'none'. Set 'mermaid_render: kroki:<url>' for your "
                 "own server, or 'mermaid_render: kroki' for the public kroki.io."
             )
+        # title_prefix (optional) — kept verbatim so a trailing space or
+        # separator survives.
+        title_prefix = raw_conf.get("title_prefix")
+        if title_prefix is None:
+            title_prefix = ""
+        elif not isinstance(title_prefix, str):
+            raise ConfigError(
+                f"{cfg_name}: 'confluence.title_prefix' must be a string, "
+                f"got {type(title_prefix).__name__}."
+            )
 
         confluence = ConfluenceConfig(
             base_url=base_url.rstrip("/"),
@@ -473,6 +486,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             children_macro=children_macro,
             admonitions=admonitions,
             math=math,
+            title_prefix=title_prefix,
         )
 
     # --- extra_css (optional) ---

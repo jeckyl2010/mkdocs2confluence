@@ -13,9 +13,9 @@ from mkdocs_to_confluence.ir.nodes import (
     Paragraph,
     TextNode,
 )
+from mkdocs_to_confluence.publisher.titles import build_link_map
 from mkdocs_to_confluence.transforms.internallinks import (
     _resolve_md_href,
-    build_link_map,
     resolve_internal_links,
 )
 

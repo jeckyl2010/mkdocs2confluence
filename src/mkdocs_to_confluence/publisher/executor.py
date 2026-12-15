@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from mkdocs_to_confluence.publisher.client import ConfluenceError
 from mkdocs_to_confluence.publisher.digest import file_digest
 from mkdocs_to_confluence.publisher.models import DescendantPage, PageAction, PublishReport
+from mkdocs_to_confluence.publisher.titles import published_title
 from mkdocs_to_confluence.transforms.assets import make_attachment_name
 
 if TYPE_CHECKING:
@@ -68,6 +69,41 @@ def upload_assets(
             )
 
     return uploaded, skipped, errors
+
+
+def _find_legacy_page(
+    action: PageAction,
+    client: ConfluenceClient,
+    space_id: str,
+) -> dict[str, Any] | None:
+    """Return the page this action may rename in place, or ``None``.
+
+    That is the page still published under the title without ``title_prefix``,
+    and only when mk2conf created it and it sits under this page's parent.
+    A same-titled page anywhere else may belong to someone else, and a page
+    whose folder was recreated under the prefixed title is recreated too.
+    """
+    legacy_title = published_title(action.node.title)
+    if legacy_title == action.title:
+        return None
+    legacy = client.find_page(space_id, legacy_title)
+    if legacy is None:
+        return None
+    if action.parent_id is None or str(legacy.get("parentId")) != action.parent_id:
+        print(
+            f"  [note] not renaming '{legacy_title}' to '{action.title}':"
+            " it is not under the expected parent",
+            file=sys.stderr,
+        )
+        return None
+    if not client.is_managed(str(legacy["id"])):
+        print(
+            f"  [note] not renaming '{legacy_title}' to '{action.title}':"
+            " mk2conf did not create it",
+            file=sys.stderr,
+        )
+        return None
+    return legacy
 
 
 def _execute_folder_action(
@@ -141,7 +177,22 @@ def _execute_page_action(
     report: PublishReport,
 ) -> None:
     """Handle create/update (with stale fallback) for a single page action."""
-    if action.action == "create":
+    legacy = _find_legacy_page(action, client, space_id) if action.action == "create" else None
+    if legacy is not None:
+        # title_prefix migration: rename the unprefixed page in place so it
+        # keeps its ID, history, comments and inbound links.
+        action.page_id = str(legacy["id"])
+        client.update_page(
+            action.page_id,
+            action.title,
+            action.xhtml or "",
+            legacy["version"]["number"] + 1,
+            parent_id=action.parent_id,
+            version_message=action.version_message,
+        )
+        report.updated += 1
+        print(f"         renamed '{published_title(action.node.title)}' → '{action.title}'  (id={action.page_id})")
+    elif action.action == "create":
         page = client.create_page(
             space_id,
             action.title,

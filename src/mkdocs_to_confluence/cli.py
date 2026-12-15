@@ -21,7 +21,7 @@ from mkdocs_to_confluence.loader.nav import (
 )
 from mkdocs_to_confluence.loader.page import PageLoadError, find_page
 from mkdocs_to_confluence.preview.render import inject_livereload, render_index, render_page
-from mkdocs_to_confluence.transforms.internallinks import build_link_map
+from mkdocs_to_confluence.publisher.titles import build_link_map
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -391,8 +391,9 @@ def _cmd_preview(args: argparse.Namespace) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         link_map = build_link_map(all_nodes)
+        # Keyed by the titles links resolve to, so rendered page links find their files.
         page_link_map = {
-            node.title: f"{Path(node.docs_path).stem}.html"
+            link_map[node.docs_path]: f"{Path(node.docs_path).stem}.html"
             for node in pages
             if node.docs_path is not None
         }
@@ -400,7 +401,7 @@ def _cmd_preview(args: argparse.Namespace) -> None:
         def _build_section_pages(*, livereload: bool = False) -> list[tuple[str, str]]:
             result: list[tuple[str, str]] = []
             for node in pages:
-                html_name = page_link_map.get(node.title, f"{Path(node.docs_path or node.title).stem}.html")
+                html_name = f"{Path(node.docs_path or node.title).stem}.html"
                 try:
                     xhtml = compile_page(node, config, link_map, quiet=args.quiet).xhtml
                 except PageLoadError as exc:
@@ -593,14 +594,19 @@ def _cmd_publish(args: argparse.Namespace) -> None:
             detail = f"{child_count} direct children" if matched.is_section else "leaf page"
             print(f"Section matched: '{matched.title}' ({node_kind}, {detail})")
 
+        from mkdocs_to_confluence.publisher.titles import published_title
+
+        prefix = conf_config.title_prefix
+        final_titles = build_link_map(all_nav_nodes, prefix)
         pages = flat_pages(nav_nodes)
         print(f"Dry run: would publish {len(pages)} page(s) to {conf_config.base_url}")
         for page in pages:
-            print(f"  {page.docs_path} → '{page.title}'")
+            title = final_titles.get(page.docs_path or "", published_title(page.title, prefix))
+            print(f"  {page.docs_path} → '{title}'")
         if conf_config.changelog_file:
             from mkdocs_to_confluence.publisher.changelog import _extract_title
             cl_path = config.docs_dir / conf_config.changelog_file
-            cl_title = _extract_title(cl_path) or "What's New"
+            cl_title = published_title(_extract_title(cl_path) or "What's New", prefix)
             print(f"  {conf_config.changelog_file} → '{cl_title}'  (changelog, top-level)")
         if getattr(args, "prune", False):
             _print_prune_preview(config, conf_config, all_nav_nodes, partial=partial)
