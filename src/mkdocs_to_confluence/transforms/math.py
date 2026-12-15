@@ -21,19 +21,14 @@ from __future__ import annotations
 
 import hashlib
 import re
-import time
-import urllib.error
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from mkdocs_to_confluence.ir.nodes import IRNode, MathBlock, MathInlineNode, walk
 from mkdocs_to_confluence.transforms._kroki import (
-    _CACHE_LOCK,
-    _RETRY_ATTEMPTS,
-    _RETRY_BACKOFF,
-    _RETRYABLE_HTTP,
     DEFAULT_KROKI_URL,
-    kroki_post,
-    looks_like_svg,
+    fetch_svg_cached,
     render_diagrams,
 )
 from mkdocs_to_confluence.transforms._kroki import (
@@ -91,53 +86,6 @@ def _cache_path(document: str) -> Path:
     return _CACHE_DIR / f"math_{digest}.svg"
 
 
-def _render_one(document: str, label: str, kroki_url: str, *, quiet: bool = False) -> Path | None:
-    """Render one LaTeX *document* to an SVG in the cache.
-
-    Returns the cache :class:`Path` on success, ``None`` on failure.  Transient
-    HTTP errors (429, 5xx) and network blips are retried up to
-    ``_RETRY_ATTEMPTS`` times with exponential backoff; a TeX error (HTTP 400)
-    is not.  *label* names the formula in progress output and warnings.
-    """
-    path = _cache_path(document)
-    if path.exists():
-        if not quiet:
-            print(f"        rendering  math {label} (cached)")
-        return path
-
-    fallback = "showing TeX source"
-    last_exc: Exception | None = None
-    for attempt in range(_RETRY_ATTEMPTS):
-        if attempt > 0:
-            delay = _RETRY_BACKOFF * (2 ** (attempt - 1))
-            _warn(f"math {label}: retrying in {delay:.0f}s (attempt {attempt + 1}/{_RETRY_ATTEMPTS})")
-            time.sleep(delay)
-        try:
-            if not quiet:
-                print(f"        rendering  math {label} via Kroki ({kroki_url})")
-            svg = kroki_post(document, "tikz", kroki_url, fmt="svg")
-            if not looks_like_svg(svg):
-                raise ValueError(f"Kroki returned {len(svg)} bytes (expected a valid SVG)")
-            with _CACHE_LOCK:
-                path.write_bytes(svg)
-            return path
-        except urllib.error.HTTPError as exc:
-            if exc.code in _RETRYABLE_HTTP:
-                last_exc = exc
-                continue
-            _warn(f"math {label}: Kroki returned HTTP {exc.code} {exc.reason} — {fallback}")
-            return None
-        except (urllib.error.URLError, OSError) as exc:
-            last_exc = exc
-            continue
-        except ValueError as exc:
-            _warn(f"math {label}: {exc} — {fallback}")
-            return None
-
-    _warn(f"math {label}: failed after {_RETRY_ATTEMPTS} attempts ({last_exc}) — {fallback}")
-    return None
-
-
 def render_math(
     nodes: tuple[IRNode, ...],
     *,
@@ -171,14 +119,22 @@ def render_math(
     except OSError as exc:
         _warn(f"cannot create math cache dir {_CACHE_DIR}: {exc} — all formulas will show as TeX source")
 
-    def render_block(source: str, q: bool) -> Path | None:
-        label = f'"{_label(source)}" in {page_path}'
-        return _render_one(block_document(source), label, kroki_url, quiet=q)
+    def render(document_for: Callable[[str], str], source: str, q: bool) -> Path | None:
+        document = document_for(source)
+        return fetch_svg_cached(
+            document,
+            "tikz",
+            kroki_url,
+            _cache_path(document),
+            label=f'math "{_label(source)}" in {page_path}',
+            fallback="showing TeX source",
+            quiet=q,
+        )
 
-    def render_inline(source: str, q: bool) -> Path | None:
-        label = f'"{_label(source)}" in {page_path}'
-        return _render_one(inline_document(source), label, kroki_url, quiet=q)
-
-    nodes, block_attachments = render_diagrams(nodes, MathBlock, render_block, quiet=quiet)
-    nodes, inline_attachments = render_diagrams(nodes, MathInlineNode, render_inline, quiet=quiet)
+    nodes, block_attachments = render_diagrams(
+        nodes, MathBlock, partial(render, block_document), quiet=quiet
+    )
+    nodes, inline_attachments = render_diagrams(
+        nodes, MathInlineNode, partial(render, inline_document), quiet=quiet
+    )
     return nodes, block_attachments + inline_attachments

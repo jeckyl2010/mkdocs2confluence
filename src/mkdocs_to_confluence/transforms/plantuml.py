@@ -20,22 +20,13 @@ code block.  The rest of the pipeline continues unaffected.
 from __future__ import annotations
 
 import hashlib
-import time
-import urllib.error
 from pathlib import Path
 
 from mkdocs_to_confluence.ir.nodes import IRNode, PlantUMLDiagram
 from mkdocs_to_confluence.transforms._kroki import (
-    _CACHE_LOCK,
-    _RETRY_ATTEMPTS,
-    _RETRY_BACKOFF,
-    _RETRYABLE_HTTP,
     DEFAULT_KROKI_URL,
-    kroki_post,
+    fetch_svg_cached,
     render_diagrams,
-)
-from mkdocs_to_confluence.transforms._kroki import (
-    looks_like_svg as _looks_like_svg,
 )
 from mkdocs_to_confluence.transforms._kroki import (
     warn as _warn,
@@ -50,49 +41,16 @@ def _cache_path(source: str) -> Path:
 
 
 def _render_one(source: str, kroki_url: str, *, quiet: bool = False) -> Path | None:
-    """Render a single PlantUML diagram to cache.
-
-    Returns the cache :class:`Path` on success, ``None`` on failure.
-    Transient HTTP errors (429, 5xx) and network blips are retried up to
-    ``_RETRY_ATTEMPTS`` times with exponential backoff.
-    """
-    path = _cache_path(source)
-    if path.exists():
-        if not quiet:
-            print("        rendering  plantuml diagram (cached)")
-        return path
-
-    last_exc: Exception | None = None
-
-    for attempt in range(_RETRY_ATTEMPTS):
-        if attempt > 0:
-            delay = _RETRY_BACKOFF * (2 ** (attempt - 1))
-            _warn(f"plantuml diagram: retrying in {delay:.0f}s (attempt {attempt + 1}/{_RETRY_ATTEMPTS})")
-            time.sleep(delay)
-        try:
-            if not quiet:
-                print(f"        rendering  plantuml diagram via Kroki ({kroki_url})")
-            svg = kroki_post(source, "plantuml", kroki_url, fmt="svg")
-            if not _looks_like_svg(svg):
-                raise ValueError(f"Kroki returned {len(svg)} bytes (expected a valid SVG)")
-            with _CACHE_LOCK:
-                path.write_bytes(svg)
-            return path
-        except urllib.error.HTTPError as exc:
-            if exc.code in _RETRYABLE_HTTP:
-                last_exc = exc
-                continue  # retry
-            _warn(f"plantuml diagram: Kroki returned HTTP {exc.code} {exc.reason} — falling back to code block")
-            return None
-        except (urllib.error.URLError, OSError) as exc:
-            last_exc = exc
-            continue  # retry — network blip
-        except ValueError as exc:
-            _warn(f"plantuml diagram: {exc} — falling back to code block")
-            return None
-
-    _warn(f"plantuml diagram: failed after {_RETRY_ATTEMPTS} attempts ({last_exc}) — falling back to code block")
-    return None
+    """Render a single PlantUML diagram to cache; ``None`` on failure."""
+    return fetch_svg_cached(
+        source,
+        "plantuml",
+        kroki_url,
+        _cache_path(source),
+        label="plantuml diagram",
+        fallback="falling back to code block",
+        quiet=quiet,
+    )
 
 
 def render_plantuml_diagrams(

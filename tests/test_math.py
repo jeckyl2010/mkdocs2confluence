@@ -166,7 +166,7 @@ _NODES = (
 
 
 def test_code_mode_warns_once_per_page(capsys: pytest.CaptureFixture[str]) -> None:
-    with patch("mkdocs_to_confluence.transforms.math.kroki_post") as post:
+    with patch("mkdocs_to_confluence.transforms._kroki.kroki_post") as post:
         nodes, attachments = render_math(_NODES, mode="code", page_path="guide/a.md")
     post.assert_not_called()
     assert nodes == _NODES and attachments == []
@@ -184,7 +184,7 @@ def test_no_math_no_warning(capsys: pytest.CaptureFixture[str]) -> None:
 def test_kroki_mode_renders_block_and_inline(tmp_path: Path) -> None:
     with (
         patch("mkdocs_to_confluence.transforms.math._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.math.kroki_post", return_value=_FAKE_SVG) as post,
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG) as post,
     ):
         nodes, attachments = render_math(_NODES, mode="kroki", page_path="a.md", quiet=True)
     assert post.call_count == 2
@@ -202,7 +202,7 @@ def test_kroki_mode_renders_each_formula_once(tmp_path: Path) -> None:
     same = (MathBlock(source="x", raw="$$x$$"), MathBlock(source="x", raw="\\[x\\]"))
     with (
         patch("mkdocs_to_confluence.transforms.math._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.math.kroki_post", return_value=_FAKE_SVG) as post,
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG) as post,
     ):
         nodes, attachments = render_math(same, mode="kroki", page_path="a.md", quiet=True)
     assert post.call_count == 1 and len(attachments) == 1
@@ -212,7 +212,7 @@ def test_kroki_mode_renders_each_formula_once(tmp_path: Path) -> None:
 def test_kroki_mode_uses_cache(tmp_path: Path) -> None:
     with (
         patch("mkdocs_to_confluence.transforms.math._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.math.kroki_post", return_value=_FAKE_SVG) as post,
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG) as post,
     ):
         render_math(_NODES, mode="kroki", page_path="a.md", quiet=True)
         render_math(_NODES, mode="kroki", page_path="a.md", quiet=True)
@@ -226,7 +226,7 @@ def test_kroki_tex_error_falls_back_with_warning_naming_formula(
     bad = (MathBlock(source="\\frac{a}{", raw="$$\\frac{a}{$$"),)
     with (
         patch("mkdocs_to_confluence.transforms.math._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.math.kroki_post", side_effect=error) as post,
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", side_effect=error) as post,
     ):
         nodes, attachments = render_math(bad, mode="kroki", page_path="a.md", quiet=True)
     assert post.call_count == 1  # a TeX error is not retried
@@ -239,7 +239,7 @@ def test_kroki_tex_error_falls_back_with_warning_naming_formula(
 def test_kroki_invalid_response_falls_back(tmp_path: Path) -> None:
     with (
         patch("mkdocs_to_confluence.transforms.math._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.math.kroki_post", return_value=b"nope"),
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=b"nope"),
     ):
         nodes, attachments = render_math(_NODES, mode="kroki", page_path="a.md", quiet=True)
     assert nodes == _NODES and attachments == []
@@ -277,7 +277,7 @@ def test_compile_page_math_kroki_attaches_svgs(tmp_path: Path) -> None:
     cache.mkdir()
     with (
         patch("mkdocs_to_confluence.transforms.math._CACHE_DIR", cache),
-        patch("mkdocs_to_confluence.transforms.math.kroki_post", return_value=_FAKE_SVG),
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG),
     ):
         cfg = load_config(
             _write_mkdocs(

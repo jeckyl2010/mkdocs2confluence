@@ -76,7 +76,7 @@ def test_render_uses_cache_on_second_call(tmp_path):
 
     with (
         patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.plantuml.kroki_post", return_value=_FAKE_SVG) as mock_fetch,
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG) as mock_fetch,
     ):
         render_plantuml_diagrams((node,))
         render_plantuml_diagrams((node,))
@@ -89,7 +89,7 @@ def test_render_sets_attachment_name(tmp_path):
 
     with (
         patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.plantuml.kroki_post", return_value=_FAKE_SVG),
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG),
     ):
         updated_nodes, attachments = render_plantuml_diagrams((node,))
 
@@ -107,7 +107,7 @@ def test_render_deduplicates_identical_diagrams(tmp_path):
 
     with (
         patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.plantuml.kroki_post", return_value=_FAKE_SVG),
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG),
     ):
         _, attachments = render_plantuml_diagrams((node_a, node_b))
 
@@ -122,9 +122,9 @@ def test_render_fallback_on_network_error(tmp_path, capsys):
 
     with (
         patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.plantuml.time.sleep"),
+        patch("mkdocs_to_confluence.transforms._kroki.time.sleep"),
         patch(
-            "mkdocs_to_confluence.transforms.plantuml.kroki_post",
+            "mkdocs_to_confluence.transforms._kroki.kroki_post",
             side_effect=urllib.error.URLError("timed out"),
         ),
     ):
@@ -144,9 +144,9 @@ def test_render_fallback_on_http_error(tmp_path, capsys):
 
     with (
         patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.plantuml.time.sleep"),
+        patch("mkdocs_to_confluence.transforms._kroki.time.sleep"),
         patch(
-            "mkdocs_to_confluence.transforms.plantuml.kroki_post",
+            "mkdocs_to_confluence.transforms._kroki.kroki_post",
             side_effect=urllib.error.HTTPError(
                 url=None, code=503, msg="Service Unavailable", hdrs=None, fp=None  # type: ignore[arg-type]
             ),
@@ -167,7 +167,7 @@ def test_render_fallback_on_empty_response(tmp_path, capsys):
     with (
         patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path),
         patch(
-            "mkdocs_to_confluence.transforms.plantuml.kroki_post",
+            "mkdocs_to_confluence.transforms._kroki.kroki_post",
             return_value=b"",
         ),
     ):
@@ -190,7 +190,7 @@ def test_render_uses_custom_kroki_url(tmp_path):
 
     with (
         patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.plantuml.kroki_post", side_effect=fake_fetch),
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", side_effect=fake_fetch),
     ):
         render_plantuml_diagrams((node,), kroki_url="https://internal.kroki")
 
@@ -201,7 +201,7 @@ def test_render_plantuml_none_skips(tmp_path):
     """Nodes with attachment_name already set are left untouched."""
     node = PlantUMLDiagram(source=_SAMPLE_SOURCE, attachment_name="already_set.png")
 
-    with patch("mkdocs_to_confluence.transforms.plantuml.kroki_post") as mock_fetch:
+    with patch("mkdocs_to_confluence.transforms._kroki.kroki_post") as mock_fetch:
         updated_nodes, attachments = render_plantuml_diagrams((node,))
 
     mock_fetch.assert_not_called()
@@ -215,7 +215,7 @@ def test_render_multiple_diagrams_concurrently(tmp_path):
     nodes = tuple(PlantUMLDiagram(source=s) for s in sources)
 
     with patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path), \
-         patch("mkdocs_to_confluence.transforms.plantuml.kroki_post", return_value=_FAKE_SVG):
+         patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG):
         updated, attachments = render_plantuml_diagrams(nodes)
 
     assert len(attachments) == 4
@@ -239,8 +239,8 @@ def test_render_retries_on_503_then_succeeds(tmp_path):
         return result
 
     with patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path), \
-         patch("mkdocs_to_confluence.transforms.plantuml.time.sleep") as mock_sleep, \
-         patch("mkdocs_to_confluence.transforms.plantuml.kroki_post", side_effect=fake_kroki):
+         patch("mkdocs_to_confluence.transforms._kroki.time.sleep") as mock_sleep, \
+         patch("mkdocs_to_confluence.transforms._kroki.kroki_post", side_effect=fake_kroki):
         result = _render_one(_SAMPLE_SOURCE, "https://kroki.io")
 
     assert result is not None
@@ -255,8 +255,8 @@ def test_render_no_mermaid_ink_fallback(tmp_path):
     from mkdocs_to_confluence.transforms.plantuml import _render_one
 
     with patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path), \
-         patch("mkdocs_to_confluence.transforms.plantuml.time.sleep"), \
-         patch("mkdocs_to_confluence.transforms.plantuml.kroki_post",
+         patch("mkdocs_to_confluence.transforms._kroki.time.sleep"), \
+         patch("mkdocs_to_confluence.transforms._kroki.kroki_post",
                side_effect=urllib.error.HTTPError("url", 504, "Gateway Timeout", {}, None)):
         result = _render_one(_SAMPLE_SOURCE, "https://kroki.io")
 
@@ -269,7 +269,7 @@ def test_render_quiet_suppresses_stdout(tmp_path, capsys):
 
     with (
         patch("mkdocs_to_confluence.transforms.plantuml._CACHE_DIR", tmp_path),
-        patch("mkdocs_to_confluence.transforms.plantuml.kroki_post", return_value=_FAKE_SVG),
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG),
     ):
         render_plantuml_diagrams((node,), quiet=True)
 
