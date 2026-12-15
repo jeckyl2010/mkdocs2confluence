@@ -56,7 +56,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--config",
         metavar="PATH",
         default=None,
-        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml).",
+        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml, else ./zensical.toml).",
     )
     preview.add_argument(
         "--page",
@@ -116,14 +116,15 @@ def _build_parser() -> argparse.ArgumentParser:
             "    MK2CONF_TOKEN=<token>           (alias)\n"
             "\n"
             "  The token, email, base_url, space_key/parent_page_id must also be\n"
-            "  configured in the 'confluence:' block of mkdocs.yml / properdocs.yml.\n"
+            "  configured in the 'confluence:' block of mkdocs.yml / properdocs.yml\n"
+            "  (or [project.extra.confluence] in zensical.toml).\n"
         ),
     )
     publish.add_argument(
         "--config",
         metavar="PATH",
         default=None,
-        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml).",
+        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml, else ./zensical.toml).",
     )
     publish.add_argument(
         "--dry-run",
@@ -190,7 +191,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--config",
         metavar="PATH",
         default=None,
-        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml).",
+        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml, else ./zensical.toml).",
     )
     pdf.add_argument(
         "--section",
@@ -235,7 +236,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Sync open Confluence comments to GitHub review PRs.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Requires github_repo and github_token (or GITHUB_TOKEN env var) in mkdocs.yml / properdocs.yml.\n"
+            "Requires github_repo and github_token (or GITHUB_TOKEN env var) in the\n"
+            "confluence block of mkdocs.yml / properdocs.yml / zensical.toml.\n"
             "\n"
             "Examples:\n"
             "  mk2conf sync-comments                     # sync new comments → PRs\n"
@@ -247,7 +249,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--config",
         metavar="PATH",
         default=None,
-        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml).",
+        help="Path to the config file (default: ./properdocs.yml, else ./mkdocs.yml, else ./zensical.toml).",
     )
     sc.add_argument(
         "--check-merges",
@@ -343,7 +345,7 @@ def _parse_out_path(out_arg: str | None) -> tuple[Path, str]:
 
 
 def _config_path(args: argparse.Namespace) -> Path:
-    """Return the --config path, or look up properdocs.yml / mkdocs.yml in the CWD."""
+    """Return the --config path, or look up properdocs.yml / mkdocs.yml / zensical.toml in the CWD."""
     if args.config:
         return Path(args.config).resolve()
     return find_config(Path.cwd())

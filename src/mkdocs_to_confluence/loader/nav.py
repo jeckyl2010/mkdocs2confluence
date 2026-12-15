@@ -205,9 +205,20 @@ def _resolve_nav_dir(dir_path: Path, docs_dir: Path, level: int, nav_file: str) 
 def _traverse(nav: list[Any], docs_dir: Path, level: int, nav_file: str = ".pages") -> list[NavNode]:
     nodes: list[NavNode] = []
     for item in nav:
+        if isinstance(item, str):
+            # Bare path, e.g. ``- guide.md`` (MkDocs) or ``"guide.md"`` (Zensical):
+            # titled from the file or directory name, as in a nav_file.
+            path = docs_dir / item
+            name = path.name if path.is_dir() else path.stem
+            title = name.replace("-", " ").replace("_", " ").title()
+            node = _path_node(title, item, docs_dir, level, nav_file)
+            if node is not None:
+                nodes.append(node)
+            continue
+
         if not isinstance(item, dict):
             warnings.warn(
-                f"Unexpected nav item (expected a mapping, got {type(item).__name__!r}): "
+                f"Unexpected nav item (expected a mapping or a path, got {type(item).__name__!r}): "
                 f"{item!r} — skipping.",
                 stacklevel=4,
             )
@@ -235,41 +246,9 @@ def _traverse(nav: list[Any], docs_dir: Path, level: int, nav_file: str = ".page
                 )
             )
         elif isinstance(value, str):
-            # Could be a page file or a directory reference (awesome-pages style)
-            target = (docs_dir / value).resolve()
-            docs_root = docs_dir.resolve()
-            if not target.is_relative_to(docs_root):
-                warnings.warn(
-                    f"Nav page '{title}' resolves outside docs_dir ('{target}') — "
-                    "it will be omitted from the resolved nav.",
-                    stacklevel=4,
-                )
-            elif target.is_dir():
-                children = _resolve_nav_dir(target, docs_dir, level + 1, nav_file)
-                nodes.append(
-                    NavNode(
-                        title=title,
-                        docs_path=None,
-                        source_path=None,
-                        level=level,
-                        children=tuple(children),
-                    )
-                )
-            else:
-                if not target.exists():
-                    warnings.warn(
-                        f"Nav page '{title}' not found at '{target}' — "
-                        "it will be omitted from the resolved nav.",
-                        stacklevel=4,
-                    )
-                nodes.append(
-                    NavNode(
-                        title=title,
-                        docs_path=value,
-                        source_path=target if target.exists() else None,
-                        level=level,
-                    )
-                )
+            node = _path_node(title, value, docs_dir, level, nav_file)
+            if node is not None:
+                nodes.append(node)
         else:
             warnings.warn(
                 f"Nav item '{title}' has an unexpected value type "
@@ -278,6 +257,44 @@ def _traverse(nav: list[Any], docs_dir: Path, level: int, nav_file: str = ".page
             )
 
     return nodes
+
+
+def _path_node(title: str, value: str, docs_dir: Path, level: int, nav_file: str) -> NavNode | None:
+    """Return the node for a nav entry naming *value*: a page file or a directory.
+
+    Returns ``None`` (after a warning) when *value* resolves outside docs_dir.
+    """
+    # Could be a page file or a directory reference (awesome-pages style)
+    target = (docs_dir / value).resolve()
+    docs_root = docs_dir.resolve()
+    if not target.is_relative_to(docs_root):
+        warnings.warn(
+            f"Nav page '{title}' resolves outside docs_dir ('{target}') — "
+            "it will be omitted from the resolved nav.",
+            stacklevel=5,
+        )
+        return None
+    if target.is_dir():
+        children = _resolve_nav_dir(target, docs_dir, level + 1, nav_file)
+        return NavNode(
+            title=title,
+            docs_path=None,
+            source_path=None,
+            level=level,
+            children=tuple(children),
+        )
+    if not target.exists():
+        warnings.warn(
+            f"Nav page '{title}' not found at '{target}' — "
+            "it will be omitted from the resolved nav.",
+            stacklevel=5,
+        )
+    return NavNode(
+        title=title,
+        docs_path=value,
+        source_path=target if target.exists() else None,
+        level=level,
+    )
 
 
 def flat_pages(nodes: list[NavNode]) -> list[NavNode]:

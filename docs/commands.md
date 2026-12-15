@@ -11,7 +11,7 @@ mk2conf preview [--config PATH] --section SECTION [--out FILE] [--watch]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml` | Path to the config file |
+| `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml`, else `./zensical.toml` | Path to the config file |
 | `--page PATH` | *(required unless --section)* | Relative path to the Markdown file |
 | `--section SECTION` | *(none)* | Nav section title (slash-separated for nested, e.g. `Guide` or `Guide/Setup`). Renders all pages as a browseable HTML index. |
 | `--out FILE` | stdout | Write output to a file or directory |
@@ -32,7 +32,7 @@ mk2conf publish [--config PATH] [--page PATH] [--section SECTION] [--dry-run] [-
 
 | Flag | Default | Description |
 |---|---|---|
-| `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml` | Path to the config file |
+| `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml`, else `./zensical.toml` | Path to the config file |
 | `--page PATH` | *(all nav pages)* | Publish a single page only |
 | `--section SECTION` | *(whole nav)* | Publish only a nav subtree (slash-separated, e.g. `Guide` or `Guide/Setup`) |
 | `--dry-run` | off | Print the publish plan; no Confluence API writes. With `--prune`, also lists the pages prune would move to the trash (read-only API calls) |
@@ -169,7 +169,7 @@ mk2conf pdf [--config PATH] (--section SECTION | --page PATH) [--out FILE] [--au
 
 | Flag | Default | Description |
 |---|---|---|
-| `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml` | Path to the config file |
+| `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml`, else `./zensical.toml` | Path to the config file |
 | `--section SECTION` | *(required unless --page)* | Export a nav subtree by section title |
 | `--page PATH` | *(required unless --section)* | Export a single page |
 | `--out FILE` | `<section-or-page>.pdf` | Output PDF path |
@@ -199,13 +199,13 @@ mk2conf sync-comments [--config PATH] [--check-merges] [--force] [--dry-run] [--
 
 | Flag | Default | Description |
 |---|---|---|
-| `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml` | Path to the config file |
+| `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml`, else `./zensical.toml` | Path to the config file |
 | `--check-merges` | off | Check tracked PRs for merges and auto-resolve Confluence comments |
 | `--force` | off | Re-sync pages that already have an open review PR |
 | `--dry-run` | off | Print what would be synced without making any API calls |
 | `--quiet` | off | Suppress progress output |
 
-**Required config** (add to the `confluence:` block in `mkdocs.yml`):
+**Required config** (add to the `confluence:` block in `mkdocs.yml`, or `[project.extra.confluence]` in `zensical.toml`):
 
 ```yaml
 confluence:

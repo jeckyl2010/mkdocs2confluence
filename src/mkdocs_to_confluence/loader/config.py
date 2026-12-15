@@ -1,9 +1,10 @@
-"""Load and validate mkdocs.yml / properdocs.yml into a typed MkDocsConfig."""
+"""Load and validate mkdocs.yml / properdocs.yml / zensical.toml into a typed MkDocsConfig."""
 
 from __future__ import annotations
 
 import os
 import re
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -183,6 +184,11 @@ def _arithmatex_config(raw_extensions: object) -> ArithmatexConfig | None:
     entries: list[object]
     if isinstance(raw_extensions, dict):
         entries = [{k: v} for k, v in raw_extensions.items()]
+        # zensical.toml nests dotted names: [project.markdown_extensions.pymdownx.arithmatex]
+        # parses to {"pymdownx": {"arithmatex": {...}}}.
+        nested = raw_extensions.get("pymdownx")
+        if isinstance(nested, dict) and "arithmatex" in nested:
+            entries.append({_ARITHMATEX: nested["arithmatex"]})
     elif isinstance(raw_extensions, list):
         entries = list(raw_extensions)
     else:
@@ -202,7 +208,9 @@ def _arithmatex_config(raw_extensions: object) -> ArithmatexConfig | None:
 
 # Default config files, in lookup order.  ProperDocs (a renamed MkDocs fork)
 # reads properdocs.yml first and falls back to mkdocs.yml; we mirror that.
-CONFIG_FILENAMES: tuple[str, ...] = ("properdocs.yml", "mkdocs.yml")
+# zensical.toml comes last so projects that already have a YAML config see no
+# change when they add one.
+CONFIG_FILENAMES: tuple[str, ...] = ("properdocs.yml", "mkdocs.yml", "zensical.toml")
 
 
 def find_config(directory: Path) -> Path:
@@ -216,37 +224,61 @@ def find_config(directory: Path) -> Path:
         if candidate.is_file():
             return candidate.resolve()
     raise FileNotFoundError(
-        f"no {' or '.join(CONFIG_FILENAMES)} found in {directory.resolve()} "
+        f"no {', '.join(CONFIG_FILENAMES[:-1])} or {CONFIG_FILENAMES[-1]} found in {directory.resolve()} "
         "(use --config to name the file)"
     )
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    """Return the top-level mapping of a mkdocs.yml-style YAML file."""
+    with path.open(encoding="utf-8") as fh:
+        # B506 is suppressed below because _make_env_loader() returns a
+        # yaml.SafeLoader subclass — this is a safe load. Bandit cannot resolve the
+        # loader through the function call, so it assumes the worst. Removing the
+        # suppression reintroduces a medium-severity finding that fails CI.
+        raw: object = yaml.load(fh, Loader=_make_env_loader())  # noqa: S506  # nosec B506
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path.name} must be a YAML mapping at the top level.")
+    return raw
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    """Return the settings of a zensical.toml file.
+
+    Zensical keeps its settings, with the same names as mkdocs.yml, under a
+    ``[project]`` table, and reads the top level when there is none; we do
+    the same.
+    """
+    with path.open("rb") as fh:
+        try:
+            raw = tomllib.load(fh)
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{path.name}: invalid TOML: {exc}") from None
+    project = raw.get("project", raw)
+    if not isinstance(project, dict):
+        raise ConfigError(f"{path.name}: 'project' must be a table.")
+    return project
 
 
 def load_config(mkdocs_yml: Path) -> MkDocsConfig:
     """Parse *mkdocs_yml* and return a validated :class:`MkDocsConfig`.
 
     Args:
-        mkdocs_yml: Absolute (or CWD-relative) path to ``mkdocs.yml`` or
-            ``properdocs.yml`` (same format; see :func:`find_config`).
+        mkdocs_yml: Absolute (or CWD-relative) path to ``mkdocs.yml``,
+            ``properdocs.yml`` (same format) or ``zensical.toml`` (the same
+            keys under a ``[project]`` table); see :func:`find_config`.
 
     Raises:
         FileNotFoundError: If *mkdocs_yml* does not exist.
         ConfigError: If required fields are absent or have invalid values.
     """
     mkdocs_yml = Path(mkdocs_yml).resolve()
-    cfg_name = mkdocs_yml.name  # named in error messages: mkdocs.yml or properdocs.yml
+    cfg_name = mkdocs_yml.name  # named in error messages, e.g. mkdocs.yml or zensical.toml
 
     if not mkdocs_yml.exists():
         raise FileNotFoundError(f"config file not found: {mkdocs_yml}")
 
-    with mkdocs_yml.open(encoding="utf-8") as fh:
-        # B506 is suppressed below because _make_env_loader() returns a
-        # yaml.SafeLoader subclass — this is a safe load. Bandit cannot resolve the
-        # loader through the function call, so it assumes the worst. Removing the
-        # suppression reintroduces a medium-severity finding that fails CI.
-        raw: object = yaml.load(fh, Loader=_make_env_loader())  # noqa: S506  # nosec B506
-
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{cfg_name} must be a YAML mapping at the top level.")
+    raw = _read_toml(mkdocs_yml) if mkdocs_yml.suffix == ".toml" else _read_yaml(mkdocs_yml)
 
     # --- site_name ---
     site_name = raw.get("site_name")
