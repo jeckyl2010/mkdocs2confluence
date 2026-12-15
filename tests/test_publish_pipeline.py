@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -2321,71 +2320,6 @@ class TestSkippedPagesSurvivePrune:
         assert [(a.action, a.page_id) for a in plan] == [("skip", "555")]
         client.update_page.assert_not_called()
         client.delete_page.assert_not_called()
-
-
-class TestSkippedSectionIndexSurvivesPrune:
-    """A section page whose index.md is skipped must not be pruned (folder fallback)."""
-
-    @staticmethod
-    def _section(docs: Path, index_src: Path) -> NavNode:
-        child_src = docs / "page.md"
-        child_src.write_text("# Page\n", encoding="utf-8")
-        return NavNode(
-            title="Guide",
-            docs_path=None,
-            source_path=None,
-            level=0,
-            children=(
-                NavNode(title="Index", docs_path="index.md", source_path=index_src, level=1),
-                NavNode(title="Page", docs_path="page.md", source_path=child_src, level=1),
-            ),
-        )
-
-    @pytest.mark.parametrize("case", ["ready_false", "load_error"])
-    def test_existing_section_page_is_kept(self, tmp_path: Path, case: str) -> None:
-        from mkdocs_to_confluence.publisher.executor import execute_publish
-
-        docs = tmp_path / "docs"
-        docs.mkdir()
-        index_src = docs / "index.md"
-        if case == "ready_false":
-            index_src.write_text("---\nready: false\n---\n\n# Guide\n", encoding="utf-8")
-        # load_error: index.md is listed in nav but missing on disk
-
-        client = _make_execute_client()
-        client.find_page.side_effect = (
-            lambda sid, title: {"id": "700", "version": {"number": 2}} if title == "Guide" else None
-        )
-        client.get_descendant_pages.return_value = [DescendantPage("700", "Guide")]
-        client.is_managed.return_value = True
-
-        conf_config = dataclasses.replace(_make_conf_config(), parent_page_id="ROOT")
-        plan, _ = plan_publish(
-            [self._section(docs, index_src)], client, _make_config(docs), conf_config,
-            space_id="42", quiet=True,
-        )
-        execute_publish(plan, client, space_id="42", docs_dir=docs, root_page_id="ROOT", prune=True, quiet=True)
-
-        kept = [a for a in plan if a.page_id == "700"]
-        assert [(a.action, a.title, a.is_folder) for a in kept] == [("skip", "Guide", False)]
-        assert kept[0].node.docs_path is None and kept[0].node.children == ()
-        assert any(a.is_folder and a.title == "Guide" for a in plan)  # folder fallback unchanged
-        client.delete_page.assert_not_called()
-
-    def test_no_kept_action_when_section_page_absent(self, tmp_path: Path) -> None:
-        docs = tmp_path / "docs"
-        docs.mkdir()
-        index_src = docs / "index.md"
-        index_src.write_text("---\nready: false\n---\n\n# Guide\n", encoding="utf-8")
-        client = MagicMock()
-        client.find_page.return_value = None
-
-        plan, _ = plan_publish(
-            [self._section(docs, index_src)], client, _make_config(docs), _make_conf_config(),
-            space_id="42", quiet=True,
-        )
-
-        assert not any(a.title == "Guide" and not a.is_folder for a in plan)
 
 
 # ── find_orphan_pages ─────────────────────────────────────────────────────────

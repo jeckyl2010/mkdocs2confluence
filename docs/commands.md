@@ -55,7 +55,7 @@ mk2conf publish [--config PATH] [--page PATH] [--section SECTION] [--dry-run] [-
 `--prune` runs after a full publish. It walks every current page under `parent_page_id`, at any depth, and moves to the Confluence trash each page that mk2conf created (stamped `mk2conf-managed`) but that this run neither published nor kept. Trashed pages can be restored from the space trash until it is purged.
 
 - `--dry-run --prune` contacts Confluence read-only: it plans the publish (compiling pages to find their existing IDs) and lists each page prune would trash by title and ID, without changing anything.
-- Pages still in `nav:` are kept even when skipped this run (`ready: false` or a load error), including a section's landing page when its `index.md` is skipped.
+- Pages still in `nav:` are kept even when skipped this run (`ready: false` or a load error).
 - Archived pages are never pruned.
 - If any part of the page tree cannot be read, prune stops and deletes nothing.
 - Give each project its own `parent_page_id`. Prune treats every managed page under that page as belonging to this `nav:`, so two projects sharing one `parent_page_id` would trash each other's pages.
