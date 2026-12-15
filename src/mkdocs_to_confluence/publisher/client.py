@@ -590,15 +590,13 @@ class ConfluenceClient:
         use :meth:`is_managed`.
         """
         pages: list[DescendantPage] = []
-        seen: set[str] = set()
         frontier: list[tuple[str, str]] = [("pages", page_id)]
         while frontier:
             endpoint, content_id = frontier.pop(0)
             for item in self._list_descendants(endpoint, content_id):
                 item_id = str(item["id"])
-                if item_id in seen or item.get("status") != "current":
+                if item.get("status") != "current":
                     continue
-                seen.add(item_id)
                 item_type = item.get("type")
                 if item_type == "page":
                     pages.append(DescendantPage(id=item_id, title=str(item.get("title", ""))))
