@@ -298,6 +298,17 @@ def test_compile_page_leaves_reference_links_in_math_alone(
         assert '<a href="https://example.com">ref</a>' in xhtml
 
 
+def test_compile_page_leaves_reference_links_in_quoted_math_alone(tmp_path: Path) -> None:
+    """Issue #71: a formula over blockquote lines is found after the markers are removed."""
+    xhtml = _page(
+        tmp_path,
+        "markdown_extensions:\n  - pymdownx.arithmatex\n",
+        "> Sum $A[1][2] % comment\n> b$ and [ref][2]\n\n[2]: https://example.com\n",
+    )
+    assert "$A[1][2] % comment" in xhtml
+    assert '<a href="https://example.com">ref</a>' in xhtml
+
+
 def test_compile_page_formula_does_not_span_a_heading(tmp_path: Path) -> None:
     """Issue #71: a heading ends at its line, so no formula joins it to the next."""
     xhtml = _page(

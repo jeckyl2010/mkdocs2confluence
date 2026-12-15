@@ -1157,6 +1157,13 @@ def math_spans(text: str, math: ArithmatexConfig) -> list[tuple[int, int]]:
             i += 1
             continue
         end = i + 1
+        if _is_quote_line(lines[i]):
+            while end < len(lines) and _is_quote_line(lines[end]):
+                end += 1
+            spans.extend(_quoted_math_spans(lines[i:end], offset, math))
+            offset += sum(len(ln) + 1 for ln in lines[i:end])
+            i = end
+            continue
         if not _single_line_block(lines[i]):
             while end < len(lines) and lines[end].strip() and not _interrupts_paragraph(lines[end]):
                 end += 1
@@ -1170,6 +1177,28 @@ def math_spans(text: str, math: ArithmatexConfig) -> list[tuple[int, int]]:
         offset += len(chunk) + 1
         i = end
     return spans
+
+
+def _is_quote_line(line: str) -> bool:
+    """Return whether *line* belongs to a blockquote, as the parser reads one."""
+    return line.startswith("> ") or line == ">"
+
+
+def _quoted_math_spans(lines: list[str], offset: int, math: ArithmatexConfig) -> list[tuple[int, int]]:
+    """Return the math offsets in blockquote *lines*, which start at *offset* in the page.
+
+    The parser removes the ``> `` markers and parses the body on its own, so
+    the formulas are found in that body and mapped back to page offsets.
+    """
+    body: list[str] = []
+    pos: list[int] = []  # pos[k] is the page offset of the body's character k
+    at = offset
+    for ln in lines:
+        cut = 2 if ln.startswith("> ") else len(ln)
+        body.append(ln[cut:])
+        pos.extend(range(at + cut, at + len(ln) + 1))  # the line's text and its newline
+        at += len(ln) + 1
+    return [(pos[s], pos[e - 1] + 1) for s, e in math_spans("\n".join(body), math) if e > s]
 
 
 def _inline_math_spans(text: str, math: ArithmatexConfig) -> Iterator[tuple[int, int]]:
