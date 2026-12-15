@@ -225,6 +225,18 @@ def _plan_nodes(
                             " falling back to folder",
                             file=sys.stderr,
                         )
+                # The landing page is still in nav:, so --prune must keep it.
+                # A stand-in node (no children, no source file) neither
+                # re-parents the section's children nor enters the page map.
+                kept = _plan_skipped_page_action(
+                    NavNode(title=clean_title, docs_path=None, source_path=None, level=node.level),
+                    client,
+                    space_id=space_id,
+                    title=clean_title,
+                    parent_id=parent_id,
+                )
+                if kept.page_id is not None:
+                    actions.append(kept)
 
             if not quiet:
                 print(f"  compiling  '{clean_title}'  (folder)")
