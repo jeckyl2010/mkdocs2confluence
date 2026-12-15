@@ -27,9 +27,9 @@ if TYPE_CHECKING:
     from mkdocs_to_confluence.publisher.client import ConfluenceClient
 
 
-def _extract_ready_flag(raw: str) -> bool | None:
-    """Return the ``ready`` value from front matter, or ``None`` if absent."""
-    m = _FRONT_MATTER_RE.match(raw)
+def _extract_ready_flag(raw: str | None) -> bool | None:
+    """Return the ``ready`` value from front matter, or ``None`` if absent or *raw* is ``None``."""
+    m = _FRONT_MATTER_RE.match(raw) if raw is not None else None
     if not m:
         return None
     try:
@@ -46,19 +46,62 @@ def _extract_ready_flag(raw: str) -> bool | None:
 
 def _find_page_or_unprefixed(
     client: ConfluenceClient, space_id: str, title: str, node: NavNode
-) -> dict[str, Any] | None:
-    """Return the page titled *title*, else mk2conf's page under the unprefixed title.
+) -> tuple[dict[str, Any] | None, str]:
+    """Return the page titled *title*, else mk2conf's page under the unprefixed title, and its title.
 
     Before a page is first published under a new ``title_prefix`` it still
     has the title without it; that page counts only when mk2conf manages it.
+    With no page found, the title returned is *title*.
     """
     existing = client.find_page(space_id, title)
     unprefixed = published_title(node.title)
     if existing is None and unprefixed != title:
         legacy = client.find_page(space_id, unprefixed)
         if legacy is not None and client.is_managed(str(legacy["id"])):
-            return legacy
-    return existing
+            return legacy, unprefixed
+    return existing, title
+
+
+def _read_source(page: NavNode) -> str | None:
+    """Return *page*'s Markdown source, or ``None`` when it has no file or the file cannot be read."""
+    if page.source_path is None:
+        return None
+    try:
+        return page.source_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _is_skipped(page: NavNode) -> bool:
+    """Return whether the planner skips *page* this run (``ready: false`` or unreadable)."""
+    raw = _read_source(page)
+    return raw is None or _extract_ready_flag(raw) is False
+
+
+def _link_skipped_pages_to_current_titles(
+    nodes: list[NavNode],
+    client: ConfluenceClient,
+    space_id: str,
+    prefix: str,
+    link_map: dict[str, str],
+) -> None:
+    """Point links to a page skipped this run at the title its Confluence page has now.
+
+    A page is renamed to its prefixed title only when it is published, so
+    while it is skipped it still has the unprefixed title.
+    """
+    for node in nodes:
+        index_child = find_section_index(node) if node.is_section else None
+        page = index_child if node.is_section else node
+        if page is not None and page.docs_path is not None and _is_skipped(page):
+            title = published_title(node.title, prefix)
+            _, current = _find_page_or_unprefixed(client, space_id, title, node)
+            if current != title:
+                link_map[page.docs_path] = current
+        if node.is_section:
+            _link_skipped_pages_to_current_titles(
+                [c for c in node.children if c is not index_child], client, space_id, prefix, link_map
+            )
 
 
 def _plan_skipped_page_action(
@@ -74,7 +117,7 @@ def _plan_skipped_page_action(
     Carries the existing page's ID so ``--prune`` keeps it: the page is still
     in ``nav:``, only skipped (``ready: false`` or a load error).
     """
-    existing = _find_page_or_unprefixed(client, space_id, title, node)
+    existing, _ = _find_page_or_unprefixed(client, space_id, title, node)
     return PageAction(
         node=node,
         title=title,
@@ -164,6 +207,8 @@ def plan_publish(
     all_nodes = full_nav_nodes if full_nav_nodes is not None else nav_nodes
     prefix = conf_config.title_prefix
     link_map = build_link_map(all_nodes, prefix)
+    if prefix:
+        _link_skipped_pages_to_current_titles(all_nodes, client, space_id, prefix, link_map)
     for warning in title_warnings(all_nodes, prefix, changelog_title(config, conf_config)):
         print(f"  [warn] {warning}", file=sys.stderr)
     if not quiet:
@@ -195,13 +240,7 @@ def _plan_nodes(
             if index_child is not None:
                 # Section has an index.md — compile it as the section landing page
                 # (mirrors Material for MkDocs section index behaviour).
-                ready: bool | None = None
-                if index_child.source_path is not None:
-                    try:
-                        raw = index_child.source_path.read_text(encoding="utf-8")
-                        ready = _extract_ready_flag(raw)
-                    except OSError:
-                        pass
+                ready = _extract_ready_flag(_read_source(index_child))
                 if ready is not False and index_child.source_path is not None:
                     if not quiet:
                         print(f"  compiling  '{clean_title}'  (section index)")
@@ -282,15 +321,7 @@ def _plan_nodes(
             )
         else:
             # Page node — read raw to check ready flag
-            ready = None
-            if node.source_path is not None:
-                try:
-                    raw = node.source_path.read_text(encoding="utf-8")
-                    ready = _extract_ready_flag(raw)
-                except OSError:
-                    pass
-
-            if ready is False:
+            if _extract_ready_flag(_read_source(node)) is False:
                 if not quiet:
                     print(f"  skipping   '{clean_title}'  (ready: false)")
                 actions.append(

@@ -247,6 +247,28 @@ def test_section_preview_links_to_section_index_file(tmp_path: Path, monkeypatch
     assert 'href="index.html"' in (tmp_path / "site" / "setup.html").read_text(encoding="utf-8")
 
 
+def test_link_to_skipped_page_uses_its_current_unprefixed_title(tmp_path: Path) -> None:
+    """On the first prefixed run a skipped page keeps its old title, so links must use it."""
+    docs = tmp_path / "docs"
+    nav = [
+        _page(docs, "home.md", "Home", body="See [the guide](guide.md).\n"),
+        _page(docs, "guide.md", "Guide", body="---\nready: false\n---\n\n# Guide\n"),
+        _section("Admin", _page(docs, "admin/index.md", "Overview", body="---\nready: false\n---\n", level=1)),
+        _page(docs, "about.md", "About", body="See [admin](admin/index.md).\n"),
+    ]
+    old_pages = {"Guide": {"id": "7", "version": {"number": 1}}, "Admin": {"id": "8", "version": {"number": 1}}}
+    client = _plan_client()
+    client.find_page.side_effect = lambda sid, title: old_pages.get(title)
+    client.is_managed.return_value = True
+
+    plan, link_map = plan_publish(nav, client, _config(docs), _conf(PREFIX), space_id="42", quiet=True)
+
+    by_title = {a.title: a for a in plan}
+    assert 'ri:content-title="Guide"' in (by_title["Acme — Home"].xhtml or "")
+    assert 'ri:content-title="Admin"' in (by_title["Acme — About"].xhtml or "")
+    assert link_map["guide.md"] == "Guide" and link_map["home.md"] == "Acme — Home"
+
+
 # ── Title warnings ────────────────────────────────────────────────────────────
 
 
