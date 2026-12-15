@@ -30,6 +30,16 @@ _ATTACHMENT_HASHES_KEY = "mk2conf-attachment-hashes"
 _DESCENDANTS_DEPTH = 5
 
 
+def _cql_string(value: str) -> str:
+    """Return *value* as a double-quoted CQL string literal.
+
+    CQL escapes a double quote or backslash inside a quoted string with a
+    backslash, so a title such as ``Say "hi"`` cannot end the literal early.
+    """
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 def _extract_cursor(next_url: str) -> str:
     """Extract the ``cursor`` query parameter from a pagination ``next`` URL."""
     qs = parse_qs(urlparse(next_url).query)
@@ -180,7 +190,7 @@ class ConfluenceClient:
         space_key = self._config.space_key
         if not space_key:
             return None
-        cql = f'type=folder AND title="{title}" AND space="{space_key}"'
+        cql = f"type=folder AND title={_cql_string(title)} AND space={_cql_string(space_key)}"
         resp = self._get(
             self._v1("/content/search"),
             params={"cql": cql, "limit": 10},
