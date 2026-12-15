@@ -96,6 +96,7 @@ Limits:
 - Pages published at the space root (no `parent_page_id`) have no parent to check, so they are not renamed.
 - Only unprefixed → prefixed is migrated. Changing one prefix to another, or removing it, publishes new pages; the old ones become orphans that `--prune` deletes (losing their history), so rename them by hand first if you need to keep it.
 - Run a full publish to migrate; a page is renamed only on the run that publishes it.
+- When a page's new title is another page's old title (nav titles `Guide` and `Acme — Guide` with prefix `Acme — `), both would write the same page, so the publish may stop before writing anything and name the page to rename by hand.
 
 #### Self-hosted Confluence (`allow_any_host`)
 

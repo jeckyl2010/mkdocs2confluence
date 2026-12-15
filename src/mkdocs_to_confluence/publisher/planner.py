@@ -27,6 +27,10 @@ if TYPE_CHECKING:
     from mkdocs_to_confluence.publisher.client import ConfluenceClient
 
 
+class TitleConflictError(Exception):
+    """Raised when two planned actions would write the same Confluence page."""
+
+
 def _extract_ready_flag(raw: str | None) -> bool | None:
     """Return the ``ready`` value from front matter, or ``None`` if absent or *raw* is ``None``."""
     m = _FRONT_MATTER_RE.match(raw) if raw is not None else None
@@ -183,6 +187,31 @@ def _plan_compiled_page_action(
     )
 
 
+def _check_rename_conflicts(actions: list[PageAction], client: ConfluenceClient) -> None:
+    """Stop before any write when a page that one action renames is another action's page.
+
+    Under ``title_prefix``, a create renames mk2conf's page under its old,
+    unprefixed title in place. When that old title is also another page's new
+    title, both actions would write the same page and the other page's own
+    page would be left behind for ``--prune`` to trash.
+    """
+    claimed = {a.title: a for a in actions if a.page_id is not None and not a.is_folder}
+    for action in actions:
+        if action.action != "create" or action.is_folder:
+            continue
+        old_title = published_title(action.node.title)
+        other = claimed.get(old_title)
+        if old_title == action.title or other is None or other.page_id is None:
+            continue
+        if client.is_managed(other.page_id):
+            renamed = action.node.docs_path or action.title
+            raise TitleConflictError(
+                f"'{old_title}' is the new title of {other.node.docs_path or other.title} and the old"
+                f" title of {renamed}, so both would write page {other.page_id}. If that page holds"
+                f" {renamed}, rename it to '{action.title}' in Confluence, then publish again."
+            )
+
+
 def plan_publish(
     nav_nodes: list[NavNode],
     client: ConfluenceClient,
@@ -217,6 +246,7 @@ def plan_publish(
         nav_nodes, client, config, space_id, conf_config.parent_page_id, False, actions, link_map,
         prefix=prefix, quiet=quiet,
     )
+    _check_rename_conflicts(actions, client)
     return actions, link_map
 
 

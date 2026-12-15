@@ -479,6 +479,52 @@ def test_page_in_a_recreated_folder_is_recreated(tmp_path: Path) -> None:
     assert client.create_page.call_args.kwargs["parent_id"] == folder.page_id
 
 
+def _conflict_yml(tmp_path: Path) -> Path:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    (docs / "acme-guide.md").write_text("# Acme guide\n", encoding="utf-8")
+    return _write_yml(
+        tmp_path,
+        "  parent_page_id: ROOT\n"
+        '  title_prefix: "Acme — "\n'
+        "nav:\n"
+        "  - Guide: guide.md\n"
+        '  - "Acme — Guide": acme-guide.md\n',
+    )
+
+
+def test_prefix_rename_onto_another_pages_old_title_stops_before_writing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """'Guide' becomes 'Acme — Guide', the old title of the page 'Acme — Guide' renames."""
+    from unittest.mock import patch
+
+    from mkdocs_to_confluence.cli import main
+    from mkdocs_to_confluence.publisher.models import DescendantPage
+
+    yml = _conflict_yml(tmp_path)
+    pages = {
+        "Guide": {"id": "1", "parentId": "ROOT", "version": {"number": 1}},
+        "Acme — Guide": {"id": "2", "parentId": "ROOT", "version": {"number": 1}},
+    }
+    client = _exec_client(pages, managed={"1", "2"})
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    client.get_space_id_from_page.return_value = "42"
+    client.get_content_hash.return_value = None
+    client.get_descendant_pages.return_value = [DescendantPage("1", "Guide"), DescendantPage("2", "Acme — Guide")]
+
+    with patch("mkdocs_to_confluence.publisher.client.ConfluenceClient", return_value=client), \
+         pytest.raises(SystemExit) as exc_info:
+        main(["publish", "--config", str(yml), "--prune"])
+
+    assert exc_info.value.code == 1
+    assert "both would write page 2" in capsys.readouterr().err
+    for write_call in (client.update_page, client.create_page, client.delete_page, client.create_folder):
+        write_call.assert_not_called()
+
+
 # ── Changelog ─────────────────────────────────────────────────────────────────
 
 

@@ -525,7 +525,7 @@ def _print_prune_preview(
 
     from mkdocs_to_confluence.publisher.client import ConfluenceClient, ConfluenceError
     from mkdocs_to_confluence.publisher.executor import find_orphan_pages, published_page_ids
-    from mkdocs_to_confluence.publisher.planner import plan_publish
+    from mkdocs_to_confluence.publisher.planner import TitleConflictError, plan_publish
 
     print("Prune: looking up pages under parent_page_id (read-only)...")
     try:
@@ -535,7 +535,7 @@ def _print_prune_preview(
                 nav_nodes, client, config, conf_config, space_id=space_id, quiet=True,
             )
             orphans = find_orphan_pages(client, root_page_id, published_page_ids(plan))
-    except ConfluenceError as exc:
+    except (ConfluenceError, TitleConflictError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -618,7 +618,7 @@ def _cmd_publish(args: argparse.Namespace) -> None:
     from mkdocs_to_confluence.publisher.changelog import publish_changelog
     from mkdocs_to_confluence.publisher.client import ConfluenceClient, ConfluenceError
     from mkdocs_to_confluence.publisher.executor import execute_publish
-    from mkdocs_to_confluence.publisher.planner import plan_publish
+    from mkdocs_to_confluence.publisher.planner import TitleConflictError, plan_publish
 
     try:
         with ConfluenceClient(conf_config) as client:
@@ -652,7 +652,7 @@ def _cmd_publish(args: argparse.Namespace) -> None:
                 link_map=link_map,
                 space_key=conf_config.space_key, quiet=args.quiet,
             )
-    except ConfluenceError as exc:
+    except (ConfluenceError, TitleConflictError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
 
