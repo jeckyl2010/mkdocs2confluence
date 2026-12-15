@@ -22,7 +22,7 @@ A Python CLI tool that compiles MkDocs-flavoured Markdown into **native Confluen
 - **AI changelog skill** — `mk2conf install-skill` installs a bundled AI skill into your editor (Claude Code, Copilot, Cursor, Hermes). It extracts git changes deterministically, decides whether they are significant, and drafts a dated entry in `CHANGELOG.md` — with selective links to the pages that carry the main changes. Bootstrap a project with `--since 2026-05-01` to generate the initial changelog from a date.
 - **Review bridge** — `sync-comments` turns open Confluence page comments into GitHub pull request review threads and auto-resolves them in Confluence when the PR is merged.
 
-> **Zensical compatible** — [Zensical](https://zensical.org/) is the modern successor to MkDocs + Material for MkDocs. Since it uses the same `mkdocs.yml` format and Python Markdown extensions, your Zensical project works with mk2conf today with no changes required.
+> **Zensical compatible** — [Zensical](https://zensical.org/) is the modern successor to MkDocs + Material for MkDocs. It reads either `mkdocs.yml` or its own `zensical.toml`, and mk2conf reads both. Without `--config`, mk2conf uses `zensical.toml` only when the directory has no `properdocs.yml` or `mkdocs.yml`. See [zensical.toml](#zensicaltoml) for where the `confluence` block goes.
 
 > **ProperDocs compatible** — [ProperDocs](https://properdocs.org/) is a fork of MkDocs that reads `properdocs.yml`, which has the same format as `mkdocs.yml`. Without `--config`, mk2conf looks in the current directory for `properdocs.yml` first, then `mkdocs.yml`, the same order ProperDocs uses. All `mkdocs.yml` settings in this README, including the `confluence:` block, work the same in `properdocs.yml`.
 
@@ -66,7 +66,7 @@ name: Publish docs
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'mkdocs.yml', 'properdocs.yml']
+    paths: ['docs/**', 'mkdocs.yml', 'properdocs.yml', 'zensical.toml']
 
 # One publish at a time: overlapping runs can race to create the same page.
 concurrency:
@@ -150,6 +150,29 @@ confluence:
 `title_prefix` (string, default `""`) is prepended to every Confluence page and folder title, including the changelog page, so common titles such as `Getting Started` don't collide with other pages in a shared space (Confluence titles must be unique per space). The nav, `preview`, `pdf` and `--section` / `--page` keep using the plain nav titles; `publish --dry-run` shows the final titles, and a publish warns when two pages end up with the same final title or a title is over Confluence's 255-character limit. The value is used as written, so include your separator and trailing space. See [Title prefix](docs/commands.md#title-prefix-title_prefix) for how existing pages are renamed when you turn it on, and its limits.
 
 The `confluence:` block is also accepted under `extra:` for MkDocs strict-mode compatibility. The API token is read from `token:` in `mkdocs.yml`, then `CONFLUENCE_API_TOKEN`, then `MK2CONF_TOKEN`.
+
+Nav entries can be titled (`- Home: index.md`) or bare paths (`- index.md`). A bare entry takes its title from the file or directory name, the way `.pages` entries do: `getting-started.md` becomes "Getting Started".
+
+### zensical.toml
+
+In `zensical.toml` the settings mk2conf reads (`site_name`, `docs_dir`, `nav`, `site_url`, `repo_url`, `edit_uri`, `extra_css`) sit under `[project]`, as Zensical expects. Put the `confluence` block under `[project.extra.confluence]`, which Zensical passes through without complaint:
+
+```toml
+[project]
+site_name = "My Docs"
+nav = [
+  "index.md",
+  { "Guide" = ["guide/install.md", { "Usage" = "guide/usage.md" }] },
+]
+
+[project.extra.confluence]
+base_url = "https://yourorg.atlassian.net"
+space_key = "TECH"
+email = "user@example.com"
+parent_page_id = 123456      # a number or a string
+```
+
+`[project.confluence]` works too, but Zensical warns about the unknown `confluence` setting there and fails the build in strict mode. TOML has no `!ENV` tag, so leave `token` out and set `CONFLUENCE_API_TOKEN` (or `MK2CONF_TOKEN`), and `GITHUB_TOKEN` for `sync-comments`. The `email` value must be written in the file.
 
 ### Changelog / What's New page
 

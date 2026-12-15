@@ -809,3 +809,75 @@ class TestNavPathTraversalContainment:
             warnings.simplefilter("always")
             nodes = resolve_nav(config)
         assert nodes[0].source_path == page.resolve()
+
+
+# ---------------------------------------------------------------------------
+# Bare-path nav entries (MkDocs "- page.md", Zensical "page.md")
+# ---------------------------------------------------------------------------
+
+
+class TestBareNavEntries:
+    def _resolve(self, tmp_path: Path, nav_yaml: str) -> list[NavNode]:
+        yml = tmp_path / "mkdocs.yml"
+        yml.write_text("site_name: Test\nnav:\n" + textwrap.indent(textwrap.dedent(nav_yaml), "  "), encoding="utf-8")
+        return resolve_nav(load_config(yml))
+
+    def test_bare_page_takes_title_from_file_name(self, tmp_path: Path) -> None:
+        docs = tmp_path / "docs"
+        docs.mkdir()
+        (docs / "getting-started.md").write_text("---\ntitle: Meta\n---\n# Heading\n", encoding="utf-8")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            nodes = self._resolve(tmp_path, "- getting-started.md\n")
+        assert nodes[0].title == "Getting Started"
+        assert nodes[0].docs_path == "getting-started.md"
+        assert nodes[0].source_path == (docs / "getting-started.md").resolve()
+        # Regression: bare nav strings used to be skipped with an "Unexpected nav item" warning.
+        assert not any("Unexpected nav item" in str(w.message) for w in caught)
+
+    def test_bare_entries_inside_section(self, tmp_path: Path) -> None:
+        docs = tmp_path / "docs"
+        (docs / "guide").mkdir(parents=True)
+        (docs / "guide" / "install.md").write_text("# Install\n", encoding="utf-8")
+        (docs / "guide" / "usage.md").write_text("# Usage\n", encoding="utf-8")
+        nodes = self._resolve(
+            tmp_path,
+            """\
+            - Guide:
+                - guide/install.md
+                - How to use: guide/usage.md
+            """,
+        )
+        section = nodes[0]
+        assert section.is_section
+        assert [(c.title, c.docs_path, c.level) for c in section.children] == [
+            ("Install", "guide/install.md", 1),
+            ("How to use", "guide/usage.md", 1),
+        ]
+
+    def test_bare_directory_becomes_section(self, tmp_path: Path) -> None:
+        docs = tmp_path / "docs"
+        (docs / "user-guide").mkdir(parents=True)
+        (docs / "user-guide" / "intro.md").write_text("# Intro\n", encoding="utf-8")
+        nodes = self._resolve(tmp_path, "- user-guide\n")
+        assert nodes[0].title == "User Guide"
+        assert nodes[0].is_section
+        assert [c.docs_path for c in nodes[0].children] == ["user-guide/intro.md"]
+
+    def test_bare_missing_page_warns_and_keeps_node(self, tmp_path: Path) -> None:
+        (tmp_path / "docs").mkdir()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            nodes = self._resolve(tmp_path, "- missing-page.md\n")
+        assert nodes[0].title == "Missing Page"
+        assert nodes[0].source_path is None
+        assert any("missing-page.md" in str(w.message) for w in caught)
+
+    def test_bare_page_outside_docs_dir_is_omitted(self, tmp_path: Path) -> None:
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "outside.md").write_text("# Outside\n", encoding="utf-8")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            nodes = self._resolve(tmp_path, "- ../outside.md\n")
+        assert nodes == []
+        assert any("outside docs_dir" in str(w.message) for w in caught)

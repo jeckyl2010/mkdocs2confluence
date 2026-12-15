@@ -11,7 +11,7 @@ inputs:
     description: 'Confluence API token (maps to CONFLUENCE_API_TOKEN)'
     required: true
   config:
-    description: 'Path to the config file. Defaults to properdocs.yml, else mkdocs.yml, in the working directory'
+    description: 'Path to the config file. Defaults to properdocs.yml, else mkdocs.yml, else zensical.toml, in the working directory'
     required: false
     default: ''
   version:
