@@ -11,8 +11,14 @@ from pathlib import Path
 from mkdocs_to_confluence import __version__
 from mkdocs_to_confluence.compiler.page import compile_page
 from mkdocs_to_confluence.emitter.xhtml import warn_unknown_admonition_kinds
-from mkdocs_to_confluence.loader.config import find_config, load_config
-from mkdocs_to_confluence.loader.nav import find_section, find_section_by_folder, flat_pages, resolve_nav
+from mkdocs_to_confluence.loader.config import ConfluenceConfig, MkDocsConfig, find_config, load_config
+from mkdocs_to_confluence.loader.nav import (
+    NavNode,
+    find_section,
+    find_section_by_folder,
+    flat_pages,
+    resolve_nav,
+)
 from mkdocs_to_confluence.loader.page import PageLoadError, find_page
 from mkdocs_to_confluence.preview.render import inject_livereload, render_index, render_page
 from mkdocs_to_confluence.transforms.internallinks import build_link_map
@@ -498,6 +504,46 @@ def _cmd_preview(args: argparse.Namespace) -> None:
         print(output)
 
 
+def _print_prune_preview(
+    config: MkDocsConfig,
+    conf_config: ConfluenceConfig,
+    nav_nodes: list[NavNode],
+    *,
+    partial: bool,
+) -> None:
+    """List the pages ``--prune`` would trash, using read-only API calls only."""
+    if partial:
+        print("Prune: skipped — --prune is ignored on partial runs (--page / --section)")
+        return
+    root_page_id = conf_config.parent_page_id
+    if not root_page_id:
+        print("Prune: skipped — --prune needs parent_page_id")
+        return
+
+    from mkdocs_to_confluence.publisher.client import ConfluenceClient, ConfluenceError
+    from mkdocs_to_confluence.publisher.executor import find_orphan_pages, published_page_ids
+    from mkdocs_to_confluence.publisher.planner import plan_publish
+
+    print("Prune: looking up pages under parent_page_id (read-only)...")
+    try:
+        with ConfluenceClient(conf_config) as client:
+            space_id = client.get_space_id_from_page(root_page_id)
+            plan, _ = plan_publish(
+                nav_nodes, client, config, conf_config, space_id=space_id, quiet=True,
+            )
+            orphans = find_orphan_pages(client, root_page_id, published_page_ids(plan))
+    except ConfluenceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if not orphans:
+        print("Prune: no orphaned pages would be moved to the trash")
+        return
+    print(f"Prune: would move {len(orphans)} orphaned page(s) to the trash:")
+    for page in orphans:
+        print(f"  '{page.title}'  (id={page.id})")
+
+
 def _cmd_publish(args: argparse.Namespace) -> None:
     config_path = _config_path(args)
     config = load_config(config_path)
@@ -556,6 +602,8 @@ def _cmd_publish(args: argparse.Namespace) -> None:
             cl_path = config.docs_dir / conf_config.changelog_file
             cl_title = _extract_title(cl_path) or "What's New"
             print(f"  {conf_config.changelog_file} → '{cl_title}'  (changelog, top-level)")
+        if getattr(args, "prune", False):
+            _print_prune_preview(config, conf_config, all_nav_nodes, partial=partial)
         return
 
     from mkdocs_to_confluence.publisher.changelog import publish_changelog

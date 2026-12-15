@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -11,7 +12,8 @@ import pytest
 from mkdocs_to_confluence.compiler.page import compile_page
 from mkdocs_to_confluence.loader.config import ConfluenceConfig, MkDocsConfig
 from mkdocs_to_confluence.loader.nav import NavNode
-from mkdocs_to_confluence.publisher.models import PageAction
+from mkdocs_to_confluence.publisher.http_retry import ConfluenceError
+from mkdocs_to_confluence.publisher.models import DescendantPage, PageAction
 from mkdocs_to_confluence.publisher.planner import plan_publish
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1112,7 +1114,7 @@ class TestPruneOrphans:
         action = PageAction(node=page, title="My Page", action="create", parent_id="ROOT")
 
         client = _make_execute_client()
-        client.get_descendant_ids.return_value = ["orphan-99"]
+        client.get_descendant_pages.return_value = [DescendantPage("orphan-99", "T")]
         client.is_managed.return_value = True
 
         report = execute_publish(
@@ -1133,7 +1135,7 @@ class TestPruneOrphans:
         action = PageAction(node=page, title="My Page", action="create", parent_id="ROOT")
 
         client = _make_execute_client()
-        client.get_descendant_ids.return_value = ["manual-page-55"]
+        client.get_descendant_pages.return_value = [DescendantPage("manual-page-55", "T")]
         client.is_managed.return_value = False
 
         report = execute_publish(
@@ -1155,8 +1157,8 @@ class TestPruneOrphans:
 
         client = _make_execute_client()
         # The newly created page has an id set by create_page side_effect (101)
-        # We simulate get_descendant_ids returning that same id
-        client.get_descendant_ids.return_value = ["101"]
+        # We simulate get_descendant_pages returning that same id
+        client.get_descendant_pages.return_value = [DescendantPage("101", "T")]
 
         report = execute_publish(
             [action], client, space_id="~42", docs_dir=docs_dir,
@@ -1183,7 +1185,7 @@ class TestPruneOrphans:
             root_page_id="ROOT",
         )
 
-        client.get_descendant_ids.assert_not_called()
+        client.get_descendant_pages.assert_not_called()
 
     def test_prune_disabled_when_no_root_page_id(self, tmp_path: Path) -> None:
         """prune=True without root_page_id does nothing."""
@@ -1201,7 +1203,7 @@ class TestPruneOrphans:
             prune=True,  # no root_page_id
         )
 
-        client.get_descendant_ids.assert_not_called()
+        client.get_descendant_pages.assert_not_called()
 
     def test_stamp_managed_called_on_create(self, tmp_path: Path) -> None:
         """stamp_managed must be called for each newly created page."""
@@ -1225,7 +1227,7 @@ class TestPruneOrphans:
 
         r = PublishReport(created=2, updated=1, skipped=0, pruned=3)
         out = str(r)
-        assert "3 orphaned page(s) deleted" in out
+        assert "3 orphaned page(s) moved to the trash" in out
 
     def test_report_str_omits_pruned_when_zero(self) -> None:
         from mkdocs_to_confluence.publisher.models import PublishReport
@@ -1326,14 +1328,14 @@ def test_execute_publish_dry_run_counts_actions(tmp_path: Path) -> None:
 def test_prune_orphans_get_descendants_raises_prints_warning(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    """When get_descendant_ids raises, prune prints a warning and returns."""
+    """When get_descendant_pages raises, prune prints a warning and returns."""
     from unittest.mock import MagicMock
 
     from mkdocs_to_confluence.publisher.executor import _prune_orphans
     from mkdocs_to_confluence.publisher.models import PublishReport
 
     client = MagicMock()
-    client.get_descendant_ids.side_effect = RuntimeError("network error")
+    client.get_descendant_pages.side_effect = RuntimeError("network error")
     report = PublishReport()
     _prune_orphans(client, "ROOT", set(), report)
 
@@ -1352,7 +1354,7 @@ def test_prune_orphans_delete_raises_continues(
     from mkdocs_to_confluence.publisher.models import PublishReport
 
     client = MagicMock()
-    client.get_descendant_ids.return_value = ["orphan1", "orphan2"]
+    client.get_descendant_pages.return_value = [DescendantPage("orphan1", "T"), DescendantPage("orphan2", "T")]
     client.is_managed.return_value = True
     client.delete_page.side_effect = RuntimeError("delete failed")
     report = PublishReport()
@@ -2290,7 +2292,7 @@ class TestSkippedPagesSurvivePrune:
 
         client = MagicMock()
         client.find_page.return_value = {"id": "555", "version": {"number": 3}}
-        client.get_descendant_ids.return_value = ["555"]
+        client.get_descendant_pages.return_value = [DescendantPage("555", "T")]
         client.is_managed.return_value = True
         plan, _ = plan_publish([node], client, _make_config(docs), _make_conf_config(), space_id="42", quiet=True)
         execute_publish(plan, client, space_id="42", docs_dir=docs, root_page_id="ROOT", prune=True, quiet=True)
@@ -2319,3 +2321,251 @@ class TestSkippedPagesSurvivePrune:
         assert [(a.action, a.page_id) for a in plan] == [("skip", "555")]
         client.update_page.assert_not_called()
         client.delete_page.assert_not_called()
+
+
+class TestSkippedSectionIndexSurvivesPrune:
+    """A section page whose index.md is skipped must not be pruned (folder fallback)."""
+
+    @staticmethod
+    def _section(docs: Path, index_src: Path) -> NavNode:
+        child_src = docs / "page.md"
+        child_src.write_text("# Page\n", encoding="utf-8")
+        return NavNode(
+            title="Guide",
+            docs_path=None,
+            source_path=None,
+            level=0,
+            children=(
+                NavNode(title="Index", docs_path="index.md", source_path=index_src, level=1),
+                NavNode(title="Page", docs_path="page.md", source_path=child_src, level=1),
+            ),
+        )
+
+    @pytest.mark.parametrize("case", ["ready_false", "load_error"])
+    def test_existing_section_page_is_kept(self, tmp_path: Path, case: str) -> None:
+        from mkdocs_to_confluence.publisher.executor import execute_publish
+
+        docs = tmp_path / "docs"
+        docs.mkdir()
+        index_src = docs / "index.md"
+        if case == "ready_false":
+            index_src.write_text("---\nready: false\n---\n\n# Guide\n", encoding="utf-8")
+        # load_error: index.md is listed in nav but missing on disk
+
+        client = _make_execute_client()
+        client.find_page.side_effect = (
+            lambda sid, title: {"id": "700", "version": {"number": 2}} if title == "Guide" else None
+        )
+        client.get_descendant_pages.return_value = [DescendantPage("700", "Guide")]
+        client.is_managed.return_value = True
+
+        conf_config = dataclasses.replace(_make_conf_config(), parent_page_id="ROOT")
+        plan, _ = plan_publish(
+            [self._section(docs, index_src)], client, _make_config(docs), conf_config,
+            space_id="42", quiet=True,
+        )
+        execute_publish(plan, client, space_id="42", docs_dir=docs, root_page_id="ROOT", prune=True, quiet=True)
+
+        kept = [a for a in plan if a.page_id == "700"]
+        assert [(a.action, a.title, a.is_folder) for a in kept] == [("skip", "Guide", False)]
+        assert kept[0].node.docs_path is None and kept[0].node.children == ()
+        assert any(a.is_folder and a.title == "Guide" for a in plan)  # folder fallback unchanged
+        client.delete_page.assert_not_called()
+
+    def test_no_kept_action_when_section_page_absent(self, tmp_path: Path) -> None:
+        docs = tmp_path / "docs"
+        docs.mkdir()
+        index_src = docs / "index.md"
+        index_src.write_text("---\nready: false\n---\n\n# Guide\n", encoding="utf-8")
+        client = MagicMock()
+        client.find_page.return_value = None
+
+        plan, _ = plan_publish(
+            [self._section(docs, index_src)], client, _make_config(docs), _make_conf_config(),
+            space_id="42", quiet=True,
+        )
+
+        assert not any(a.title == "Guide" and not a.is_folder for a in plan)
+
+
+# ── find_orphan_pages ─────────────────────────────────────────────────────────
+
+
+class TestFindOrphanPages:
+    def test_returns_managed_pages_not_published(self) -> None:
+        from mkdocs_to_confluence.publisher.executor import find_orphan_pages
+
+        client = MagicMock()
+        client.get_descendant_pages.return_value = [
+            DescendantPage("1", "Kept"), DescendantPage("2", "Orphan"), DescendantPage("3", "Manual"),
+        ]
+        client.is_managed.side_effect = lambda pid: pid != "3"
+
+        orphans = find_orphan_pages(client, "ROOT", {"1"})
+
+        assert orphans == [DescendantPage("2", "Orphan")]
+        client.delete_page.assert_not_called()
+
+    def test_unreadable_managed_flag_leaves_page_alone(self, capsys: pytest.CaptureFixture) -> None:
+        from mkdocs_to_confluence.publisher.executor import find_orphan_pages
+
+        client = MagicMock()
+        client.get_descendant_pages.return_value = [DescendantPage("2", "Orphan")]
+        client.is_managed.side_effect = RuntimeError("boom")
+
+        assert find_orphan_pages(client, "ROOT", set()) == []
+        assert "could not check page 2" in capsys.readouterr().err
+
+    def test_descendant_failure_propagates(self) -> None:
+        from mkdocs_to_confluence.publisher.executor import find_orphan_pages
+
+        client = MagicMock()
+        client.get_descendant_pages.side_effect = RuntimeError("deep query failed")
+
+        with pytest.raises(RuntimeError):
+            find_orphan_pages(client, "ROOT", set())
+
+
+def test_prune_aborts_without_deleting_when_descendant_lookup_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    from mkdocs_to_confluence.publisher.executor import execute_publish
+
+    client = _make_execute_client()
+    client.get_descendant_pages.side_effect = ConfluenceError("get_descendant_pages(pages/50): HTTP 403")
+    client.is_managed.return_value = True
+
+    report = execute_publish([], client, space_id="42", docs_dir=tmp_path, root_page_id="ROOT", prune=True)
+
+    client.delete_page.assert_not_called()
+    assert report.pruned == 0
+    assert "could not fetch descendants" in capsys.readouterr().err
+
+
+def test_prune_prints_title_and_id_of_trashed_page(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    from mkdocs_to_confluence.publisher.executor import execute_publish
+
+    client = _make_execute_client()
+    client.get_descendant_pages.return_value = [DescendantPage("77", "Old Guide")]
+    client.is_managed.return_value = True
+
+    report = execute_publish([], client, space_id="42", docs_dir=tmp_path, root_page_id="ROOT", prune=True)
+
+    assert report.pruned == 1
+    assert "'Old Guide'  (id=77)" in capsys.readouterr().out
+
+
+# ── dry-run --prune preview ───────────────────────────────────────────────────
+
+
+def _write_prune_config(tmp_path: Path, *, parent_page_id: str | None = "ROOT") -> Path:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "index.md").write_text("# Home\n", encoding="utf-8")
+    (docs / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    parent = f"  parent_page_id: '{parent_page_id}'\n" if parent_page_id else ""
+    config_file = tmp_path / "mkdocs.yml"
+    config_file.write_text(
+        "site_name: Test\ndocs_dir: docs\n"
+        "nav:\n  - Home: index.md\n  - Guide: guide.md\n"
+        "confluence:\n"
+        "  base_url: https://example.atlassian.net\n"
+        "  space_key: TECH\n"
+        "  email: user@example.com\n"
+        "  token: tok\n"
+        f"{parent}",
+        encoding="utf-8",
+    )
+    return config_file
+
+
+def _dry_run_client() -> MagicMock:
+    client = MagicMock()
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    client.get_space_id_from_page.return_value = "42"
+    client.find_page.side_effect = (
+        lambda sid, title: {"id": "1", "version": {"number": 1}} if title == "Home" else None
+    )
+    client.get_content_hash.return_value = None
+    client.get_descendant_pages.return_value = [DescendantPage("1", "Home"), DescendantPage("2", "Old page")]
+    client.is_managed.return_value = True
+    return client
+
+
+def test_dry_run_prune_lists_pages_without_writing(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    from unittest.mock import patch
+
+    from mkdocs_to_confluence.cli import main
+
+    config_file = _write_prune_config(tmp_path)
+    client = _dry_run_client()
+    with patch("mkdocs_to_confluence.publisher.client.ConfluenceClient", return_value=client):
+        main(["publish", "--config", str(config_file), "--dry-run", "--prune"])
+
+    out = capsys.readouterr().out
+    assert "would move 1 orphaned page(s) to the trash" in out
+    assert "'Old page'  (id=2)" in out
+    assert "(id=1)" not in out
+    client.get_descendant_pages.assert_called_once_with("ROOT")
+    for write_call in (
+        client.delete_page, client.create_page, client.update_page, client.create_folder,
+        client.stamp_managed, client.set_page_full_width, client.set_content_hash, client.upload_attachment,
+    ):
+        write_call.assert_not_called()
+
+
+def test_dry_run_prune_reports_nothing_to_trash(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    from unittest.mock import patch
+
+    from mkdocs_to_confluence.cli import main
+
+    config_file = _write_prune_config(tmp_path)
+    client = _dry_run_client()
+    client.get_descendant_pages.return_value = [DescendantPage("1", "Home")]
+    with patch("mkdocs_to_confluence.publisher.client.ConfluenceClient", return_value=client):
+        main(["publish", "--config", str(config_file), "--dry-run", "--prune"])
+
+    assert "no orphaned pages would be moved to the trash" in capsys.readouterr().out
+
+
+def test_dry_run_prune_exits_on_api_error(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    from unittest.mock import patch
+
+    from mkdocs_to_confluence.cli import main
+
+    config_file = _write_prune_config(tmp_path)
+    client = _dry_run_client()
+    client.get_descendant_pages.side_effect = ConfluenceError("HTTP 403")
+    with patch("mkdocs_to_confluence.publisher.client.ConfluenceClient", return_value=client), \
+         pytest.raises(SystemExit) as exc_info:
+        main(["publish", "--config", str(config_file), "--dry-run", "--prune"])
+
+    assert exc_info.value.code == 1
+    assert "HTTP 403" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("parent_page_id", "extra_args", "message"),
+    [
+        (None, [], "--prune needs parent_page_id"),
+        ("ROOT", ["--page", "guide.md"], "ignored on partial runs"),
+    ],
+)
+def test_dry_run_prune_skips_without_api_calls(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    parent_page_id: str | None,
+    extra_args: list[str],
+    message: str,
+) -> None:
+    from unittest.mock import patch
+
+    from mkdocs_to_confluence.cli import main
+
+    config_file = _write_prune_config(tmp_path, parent_page_id=parent_page_id)
+    with patch("mkdocs_to_confluence.publisher.client.ConfluenceClient") as mock_cls:
+        main(["publish", "--config", str(config_file), "--dry-run", "--prune", *extra_args])
+        mock_cls.assert_not_called()
+
+    assert message in capsys.readouterr().out

@@ -70,6 +70,34 @@ def _plan_skipped_page_action(
     )
 
 
+def _plan_kept_section_page(
+    node: NavNode,
+    client: ConfluenceClient,
+    *,
+    space_id: str,
+    title: str,
+    parent_id: str | None,
+) -> PageAction | None:
+    """Build a skip action that keeps a section's existing landing page.
+
+    Used when the section's ``index.md`` is skipped (``ready: false`` or a
+    load error) and the section falls back to a folder.  The page is still in
+    ``nav:``, so ``--prune`` must keep it, as it keeps skipped leaf pages.
+    The action carries a stand-in node with no children and no source file,
+    so it neither re-parents the section's children nor enters the page map.
+    """
+    existing = client.find_page(space_id, title)
+    if existing is None:
+        return None
+    return PageAction(
+        node=NavNode(title=title, docs_path=None, source_path=None, level=node.level),
+        title=title,
+        action="skip",
+        parent_id=parent_id,
+        page_id=str(existing["id"]),
+    )
+
+
 def _plan_compiled_page_action(
     node: NavNode,
     client: ConfluenceClient,
@@ -225,6 +253,11 @@ def _plan_nodes(
                             " falling back to folder",
                             file=sys.stderr,
                         )
+                kept = _plan_kept_section_page(
+                    node, client, space_id=space_id, title=clean_title, parent_id=parent_id
+                )
+                if kept is not None:
+                    actions.append(kept)
 
             if not quiet:
                 print(f"  compiling  '{clean_title}'  (folder)")

@@ -31,7 +31,7 @@ inputs:
     required: false
     default: ''
   prune:
-    description: 'Delete managed Confluence pages no longer present in the MkDocs nav'
+    description: 'Move managed Confluence pages under parent_page_id that are no longer in the MkDocs nav to the trash'
     required: false
     default: 'false'
   quiet:
