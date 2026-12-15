@@ -30,6 +30,14 @@ class PageAction:
     content_hash: str | None = None  # sha256 of xhtml + attachment contents (for smart-skip)
 
 
+@dataclass(frozen=True)
+class DescendantPage:
+    """A current Confluence page found under the publish root."""
+
+    id: str
+    title: str
+
+
 @dataclass
 class PublishReport:
     """Summary of a completed publish run."""
@@ -52,7 +60,7 @@ class PublishReport:
             f"Assets:     {self.assets_uploaded} uploaded, {self.assets_skipped} skipped",
         ]
         if self.pruned:
-            lines.append(f"Pruned:     {self.pruned} orphaned page(s) deleted")
+            lines.append(f"Pruned:     {self.pruned} orphaned page(s) moved to the trash")
         if self.errors:
             lines.append(f"Errors:     {len(self.errors)}")
             for title, msg in self.errors:

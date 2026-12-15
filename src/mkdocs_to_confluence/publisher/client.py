@@ -16,6 +16,7 @@ import httpx
 
 from mkdocs_to_confluence.loader.config import ConfluenceConfig
 from mkdocs_to_confluence.publisher.http_retry import ConfluenceError, http_request_with_retry
+from mkdocs_to_confluence.publisher.models import DescendantPage
 
 # Re-export so existing callers (`from publisher.client import ConfluenceError`) keep working.
 __all__ = ["ConfluenceClient", "ConfluenceError"]
@@ -23,6 +24,10 @@ __all__ = ["ConfluenceClient", "ConfluenceError"]
 
 _CONTENT_HASH_KEY = "mk2conf-content-hash"
 _ATTACHMENT_HASHES_KEY = "mk2conf-attachment-hashes"
+
+# Levels fetched per descendants request.  The v2 OpenAPI spec allows 1-10;
+# 5 stays valid even where Confluence documents a lower maximum.
+_DESCENDANTS_DEPTH = 5
 
 
 def _extract_cursor(next_url: str) -> str:
@@ -572,30 +577,48 @@ class ConfluenceClient:
             "stamp_managed",
         )
 
-    def get_descendant_ids(self, page_id: str) -> list[str]:
-        """Return all descendant page IDs under *page_id* at all depths.
+    def get_descendant_pages(self, page_id: str) -> list[DescendantPage]:
+        """Return every current descendant page under *page_id*, at any depth.
 
-        Uses ``GET /wiki/api/v2/pages/{id}/descendants?depth=all``.
-        Paginates automatically via cursor.  Returns page IDs only — callers
-        that need to filter by managed status use :meth:`is_managed`.
+        Uses ``GET /wiki/api/v2/pages/{id}/descendants``, which takes an
+        integer ``depth`` (1-10).  Pages and folders found at the deepest
+        level fetched are queried again through the endpoint for their type
+        (``/pages/{id}/descendants`` or ``/folders/{id}/descendants``)
+        until no level is left.  Archived pages are left out, so they can never
+        become prune candidates.  Any failed request raises, so callers never
+        act on a partial tree.  Callers that need to filter by managed status
+        use :meth:`is_managed`.
         """
-        ids: list[str] = []
-        url = self._v2(f"/pages/{page_id}/descendants")
-        params: dict[str, str | int] = {"depth": "all", "limit": 250}
+        pages: list[DescendantPage] = []
+        frontier: list[tuple[str, str]] = [("pages", page_id)]
+        while frontier:
+            endpoint, content_id = frontier.pop(0)
+            for item in self._list_descendants(endpoint, content_id):
+                item_id = str(item["id"])
+                if item.get("status") != "current":
+                    continue
+                item_type = item.get("type")
+                if item_type == "page":
+                    pages.append(DescendantPage(id=item_id, title=str(item.get("title", ""))))
+                if item_type in ("page", "folder") and item.get("depth", 0) >= _DESCENDANTS_DEPTH:
+                    frontier.append((f"{item_type}s", item_id))
+        return pages
+
+    def _list_descendants(self, endpoint: str, content_id: str) -> list[dict[str, Any]]:
+        """Return one descendants query (all cursor pages) for a page or folder."""
+        results: list[dict[str, Any]] = []
+        url = self._v2(f"/{endpoint}/{content_id}/descendants")
+        params: dict[str, str | int] = {"depth": _DESCENDANTS_DEPTH, "limit": 250}
         while True:
             resp = self._get(url, params=params)
-            self._raise_for_status(resp, f"get_descendant_ids({page_id!r})")
+            self._raise_for_status(resp, f"get_descendant_pages({endpoint}/{content_id})")
             data = resp.json()
-            for item in data.get("results", []):
-                if item.get("type") == "page":
-                    ids.append(str(item["id"]))
+            results.extend(data.get("results", []))
             next_url = data.get("_links", {}).get("next")
             if not next_url:
                 break
-            # next_url is an absolute path — extract cursor and re-request
-            url = self._v2(f"/pages/{page_id}/descendants")
-            params = {"depth": "all", "limit": 250, "cursor": _extract_cursor(next_url)}
-        return ids
+            params = {"depth": _DESCENDANTS_DEPTH, "limit": 250, "cursor": _extract_cursor(next_url)}
+        return results
 
     def is_managed(self, page_id: str) -> bool:
         """Return ``True`` if *page_id* has the ``mk2conf-managed`` property."""
@@ -603,7 +626,11 @@ class ConfluenceClient:
         return resp.status_code == 200
 
     def delete_page(self, page_id: str) -> None:
-        """Permanently delete *page_id* from Confluence."""
+        """Move *page_id* to the space trash, where it can still be restored.
+
+        ``DELETE /wiki/api/v2/pages/{id}`` without ``purge=true`` trashes the
+        page; it does not purge it.
+        """
         resp = http_request_with_retry(
             lambda: self._http.delete(self._v2(f"/pages/{page_id}")),
             f"delete_page({page_id!r})",

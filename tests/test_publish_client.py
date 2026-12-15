@@ -11,6 +11,7 @@ import pytest
 from mkdocs_to_confluence.loader.config import ConfluenceConfig
 from mkdocs_to_confluence.publisher.client import ConfluenceClient, ConfluenceError
 from mkdocs_to_confluence.publisher.http_retry import http_request_with_retry
+from mkdocs_to_confluence.publisher.models import DescendantPage
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -627,38 +628,121 @@ def test_stamp_managed_skips_when_already_stamped() -> None:
     assert len(transport.requests) == 1  # only the GET, no POST
 
 
-def test_get_descendant_ids_returns_page_ids() -> None:
+def _desc(item_id: str, *, depth: int = 1, type_: str = "page", status: str = "current") -> dict[str, object]:
+    return {"id": item_id, "title": f"T{item_id}", "type": type_, "status": status, "depth": depth}
+
+
+class _RouteTransport(httpx.BaseTransport):
+    """Transport that answers by URL path (and cursor), recording every request."""
+
+    def __init__(self, routes: dict[tuple[str, str | None], httpx.Response]) -> None:
+        self._routes = routes
+        self.requests: list[httpx.Request] = []
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        key = (request.url.path, request.url.params.get("cursor"))
+        if key not in self._routes:
+            return httpx.Response(404, text=f"unexpected request {key}")
+        return self._routes[key]
+
+
+def test_get_descendant_pages_returns_current_pages() -> None:
     payload = {
-        "results": [
-            {"id": "10", "type": "page"},
-            {"id": "11", "type": "page"},
-        ],
+        "results": [_desc("10"), _desc("11", depth=2), _desc("12", type_="whiteboard")],
         "_links": {},
     }
     transport = _MockTransport(_json_response(payload))
-    config = _make_config()
-    with ConfluenceClient(config) as client:
+    with ConfluenceClient(_make_config()) as client:
         client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
-        ids = client.get_descendant_ids("99")
-    assert ids == ["10", "11"]
+        pages = client.get_descendant_pages("99")
+    assert pages == [DescendantPage("10", "T10"), DescendantPage("11", "T11")]
 
 
-def test_get_descendant_ids_paginates() -> None:
+def test_get_descendant_pages_sends_integer_depth_when_paginating() -> None:
+    """Regression for #57: depth=all is rejected by Confluence Cloud (HTTP 400)."""
     page1 = {
-        "results": [{"id": "10", "type": "page"}],
-        "_links": {"next": "/wiki/api/v2/pages/99/descendants?cursor=abc&depth=all"},
+        "results": [_desc("10")],
+        "_links": {"next": "/wiki/api/v2/pages/99/descendants?cursor=abc&depth=5"},
     }
-    page2 = {
-        "results": [{"id": "11", "type": "page"}],
+    page2 = {"results": [_desc("11")], "_links": {}}
+    transport = _MockTransport(_json_response(page1), _json_response(page2))
+    with ConfluenceClient(_make_config()) as client:
+        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
+        pages = client.get_descendant_pages("99")
+    assert [p.id for p in pages] == ["10", "11"]
+    assert len(transport.requests) == 2
+    first = transport.requests[0].url
+    assert first.path == "/wiki/api/v2/pages/99/descendants"
+    assert first.params["depth"] == "5"
+    assert first.params["limit"] == "250"
+    follow_up = transport.requests[1].url
+    assert follow_up.path == "/wiki/api/v2/pages/99/descendants"
+    assert follow_up.params["cursor"] == "abc"
+    assert follow_up.params["depth"] == "5"
+
+
+def test_get_descendant_pages_skips_archived_items() -> None:
+    payload = {
+        "results": [_desc("10"), _desc("11", status="archived"), _desc("12", depth=5, status="archived")],
         "_links": {},
     }
-    transport = _MockTransport(_json_response(page1), _json_response(page2))
-    config = _make_config()
-    with ConfluenceClient(config) as client:
+    transport = _MockTransport(_json_response(payload))
+    with ConfluenceClient(_make_config()) as client:
         client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
-        ids = client.get_descendant_ids("99")
-    assert ids == ["10", "11"]
-    assert len(transport.requests) == 2
+        pages = client.get_descendant_pages("99")
+    assert [p.id for p in pages] == ["10"]
+    assert len(transport.requests) == 1  # archived item at max depth is not followed
+
+
+def test_get_descendant_pages_follows_pages_and_folders_past_max_depth() -> None:
+    base = "/wiki/api/v2"
+    transport = _RouteTransport({
+        (f"{base}/pages/99/descendants", None): _json_response({
+            "results": [_desc("10"), _desc("50", depth=5), _desc("60", depth=5, type_="folder")],
+            "_links": {},
+        }),
+        (f"{base}/pages/50/descendants", None): _json_response({
+            "results": [_desc("51")],
+            "_links": {"next": f"{base}/pages/50/descendants?cursor=p2"},
+        }),
+        (f"{base}/pages/50/descendants", "p2"): _json_response({
+            "results": [_desc("52")], "_links": {},
+        }),
+        (f"{base}/folders/60/descendants", None): _json_response({
+            "results": [_desc("61"), _desc("62", depth=5)], "_links": {},
+        }),
+        (f"{base}/pages/62/descendants", None): _json_response({
+            "results": [_desc("63")], "_links": {},
+        }),
+    })
+    with ConfluenceClient(_make_config()) as client:
+        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
+        pages = client.get_descendant_pages("99")
+    assert sorted(p.id for p in pages) == ["10", "50", "51", "52", "61", "62", "63"]
+    assert all(r.url.params["depth"] == "5" for r in transport.requests)
+    assert [r.url.path for r in transport.requests] == [
+        f"{base}/pages/99/descendants",
+        f"{base}/pages/50/descendants",
+        f"{base}/pages/50/descendants",
+        f"{base}/folders/60/descendants",
+        f"{base}/pages/62/descendants",
+    ]
+
+
+def test_get_descendant_pages_raises_when_deep_query_fails() -> None:
+    """A failed follow-up query must abort, never return a partial tree."""
+    base = "/wiki/api/v2"
+    transport = _RouteTransport({
+        (f"{base}/pages/99/descendants", None): _json_response({
+            "results": [_desc("10"), _desc("50", depth=5)], "_links": {},
+        }),
+        (f"{base}/pages/50/descendants", None): httpx.Response(403, text="forbidden"),
+    })
+    with ConfluenceClient(_make_config()) as client:
+        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
+        with pytest.raises(ConfluenceError, match="403"):
+            client.get_descendant_pages("99")
 
 
 def test_is_managed_returns_true_when_present() -> None:
@@ -685,6 +769,7 @@ def test_delete_page_sends_delete_request() -> None:
         client.delete_page("42")
     assert transport.requests[0].method == "DELETE"
     assert "/pages/42" in str(transport.requests[0].url)
+    assert "purge" not in transport.requests[0].url.params  # trash, never purge
 
 
 def test_delete_page_raises_on_error() -> None:
@@ -1142,14 +1227,14 @@ def test_client_paginated_get_retries_on_429(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr("time.sleep", lambda _: None)
     transport = _MockTransport(
         _json_response({
-            "results": [{"id": "1", "type": "page"}],
+            "results": [_desc("1")],
             "_links": {"next": "/wiki/api/v2/pages/9/descendants?cursor=abc"},
         }),
         _rate_limit_response(),
-        _json_response({"results": [{"id": "2", "type": "page"}], "_links": {}}),
+        _json_response({"results": [_desc("2")], "_links": {}}),
     )
     with ConfluenceClient(_make_config()) as client:
         client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
-        ids = client.get_descendant_ids("9")
-    assert ids == ["1", "2"]
+        pages = client.get_descendant_pages("9")
+    assert [p.id for p in pages] == ["1", "2"]
     assert transport.requests[2].url.params["cursor"] == "abc"

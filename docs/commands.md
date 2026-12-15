@@ -35,9 +35,9 @@ mk2conf publish [--config PATH] [--page PATH] [--section SECTION] [--dry-run] [-
 | `--config PATH` | `./properdocs.yml`, else `./mkdocs.yml` | Path to the config file |
 | `--page PATH` | *(all nav pages)* | Publish a single page only |
 | `--section SECTION` | *(whole nav)* | Publish only a nav subtree (slash-separated, e.g. `Guide` or `Guide/Setup`) |
-| `--dry-run` | off | Print the publish plan; no Confluence API writes |
+| `--dry-run` | off | Print the publish plan; no Confluence API writes. With `--prune`, also lists the pages prune would move to the trash (read-only API calls) |
 | `--report FILE` | *(none)* | Write a JSON publish report |
-| `--prune` | off | Delete managed pages no longer in `nav:`. Only pages stamped by mk2conf are eligible — manually-created pages are never touched. Ignored on partial runs. |
+| `--prune` | off | Move managed pages under `parent_page_id` that are no longer in `nav:` to the Confluence trash. Only pages stamped by mk2conf are eligible — manually-created pages are never touched. Needs `parent_page_id`; ignored on partial runs. See [Pruning](#pruning). |
 | `--quiet` | off | Suppress per-item progress output |
 
 ### Publish behaviour
@@ -49,6 +49,17 @@ mk2conf publish [--config PATH] [--page PATH] [--section SECTION] [--dry-run] [-
 - **Unchanged pages are skipped** — a `sha256` hash of the compiled output and its attachments is stored as a hidden page property; identical content produces no version bump and no notification. A changed attachment (an image, PDF or diagram) republishes its page even when the page text is unchanged.
 - **Unchanged attachments are skipped** — each attachment's `sha256` is stored as a hidden page property, so only files whose content changed are uploaded, including on fresh CI checkouts.
 - **Changelog page** — if `changelog:` is set in the `confluence:` block, mk2conf compiles and publishes that file as a top-level page on every run, including partial runs (`--page` / `--section`). It is placed directly under the space root (or `parent_page_id`), regardless of `nav:`. `--prune` never deletes it. Unchanged content is skipped via the same hash check as regular pages.
+
+### Pruning
+
+`--prune` runs after a full publish. It walks every current page under `parent_page_id`, at any depth, and moves to the Confluence trash each page that mk2conf created (stamped `mk2conf-managed`) but that this run neither published nor kept. Trashed pages can be restored from the space trash until it is purged.
+
+- `--dry-run --prune` contacts Confluence read-only: it plans the publish (compiling pages to find their existing IDs) and lists each page prune would trash by title and ID, without changing anything.
+- Pages still in `nav:` are kept even when skipped this run (`ready: false` or a load error).
+- Archived pages are never pruned.
+- If any part of the page tree cannot be read, prune stops and deletes nothing.
+- Give each project its own `parent_page_id`. Prune treats every managed page under that page as belonging to this `nav:`, so two projects sharing one `parent_page_id` would trash each other's pages.
+- Top-level sections without an `index.md` are created as folders at the space root (Confluence does not allow a folder under a page), so pages inside them sit outside `parent_page_id` and are not pruned.
 
 ### Confluence connection
 

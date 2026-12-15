@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from mkdocs_to_confluence.publisher.client import ConfluenceError
 from mkdocs_to_confluence.publisher.digest import file_digest
-from mkdocs_to_confluence.publisher.models import PageAction, PublishReport
+from mkdocs_to_confluence.publisher.models import DescendantPage, PageAction, PublishReport
 from mkdocs_to_confluence.transforms.assets import make_attachment_name
 
 if TYPE_CHECKING:
@@ -353,10 +353,39 @@ def execute_publish(
         )
 
     if prune and root_page_id:
-        published_ids = {a.page_id for a in plan if a.page_id}
-        _prune_orphans(client, root_page_id, published_ids, report, quiet=quiet)
+        _prune_orphans(client, root_page_id, published_page_ids(plan), report, quiet=quiet)
 
     return report
+
+
+def published_page_ids(plan: list[PageAction]) -> set[str]:
+    """Return the Confluence IDs the plan publishes or keeps (prune must spare them)."""
+    return {a.page_id for a in plan if a.page_id}
+
+
+def find_orphan_pages(
+    client: ConfluenceClient,
+    root_page_id: str,
+    published_ids: set[str],
+) -> list[DescendantPage]:
+    """Return managed pages under *root_page_id* that are not in *published_ids*.
+
+    Read-only.  Raises when the descendant tree cannot be fetched completely,
+    so prune never acts on a partial tree.  A page whose managed flag cannot
+    be read is left alone.
+    """
+    orphans: list[DescendantPage] = []
+    for page in client.get_descendant_pages(root_page_id):
+        if page.id in published_ids:
+            continue
+        try:
+            managed = client.is_managed(page.id)
+        except Exception as exc:
+            print(f"  [warn] prune: could not check page {page.id} — {exc}", file=sys.stderr)
+            continue
+        if managed:
+            orphans.append(page)
+    return orphans
 
 
 def _prune_orphans(
@@ -367,26 +396,23 @@ def _prune_orphans(
     *,
     quiet: bool = False,
 ) -> None:
-    """Delete managed descendant pages that are no longer in the publish plan."""
+    """Trash managed descendant pages that are no longer in the publish plan."""
     try:
-        all_descendants = client.get_descendant_ids(root_page_id)
+        orphans = find_orphan_pages(client, root_page_id, published_ids)
     except Exception as exc:
         print(f"  [warn] prune: could not fetch descendants — {exc}", file=sys.stderr)
         return
 
-    orphan_candidates = [pid for pid in all_descendants if pid not in published_ids]
-    if not orphan_candidates:
+    if not orphans:
         return
 
     if not quiet:
-        print(f"\nPruning: checking {len(orphan_candidates)} orphan candidate(s)...")
-    for page_id in orphan_candidates:
+        print(f"\nPruning {len(orphans)} orphaned page(s)...")
+    for page in orphans:
         try:
-            if not client.is_managed(page_id):
-                continue
-            client.delete_page(page_id)
+            client.delete_page(page.id)
             report.pruned += 1
             if not quiet:
-                print(f"  deleted orphan page {page_id}")
+                print(f"  trashed  '{page.title}'  (id={page.id})")
         except Exception as exc:
-            print(f"  [warn] prune: failed to delete page {page_id} — {exc}", file=sys.stderr)
+            print(f"  [warn] prune: failed to delete page {page.id} — {exc}", file=sys.stderr)

@@ -86,6 +86,8 @@ jobs:
 
 Available inputs: `token` (required), `config`, `version`, `dry-run`, `section`, `page`, `prune`, `quiet`. See [docs/commands.md](docs/commands.md) for details.
 
+`prune: 'true'` moves mk2conf-created pages under `parent_page_id` that are no longer in `nav:` to the Confluence trash; see [Pruning](docs/commands.md#pruning) before enabling it.
+
 ---
 
 ## Quick start
