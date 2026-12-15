@@ -70,6 +70,12 @@ def kroki_post(source: str, diagram_type: str, kroki_url: str, fmt: str = "png")
         return cast(bytes, resp.read())
 
 
+def looks_like_svg(data: bytes) -> bool:
+    """Heuristic: does *data* look like a valid SVG document?"""
+    head = data[:512].lstrip()
+    return head.startswith(b"<?xml") or head.startswith(b"<svg") or b"<svg" in head
+
+
 def warn(msg: str) -> None:
     print(f"  warning    {msg}", file=sys.stderr)
 

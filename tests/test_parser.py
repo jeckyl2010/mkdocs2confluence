@@ -15,15 +15,20 @@ from pathlib import Path
 
 import pytest
 
+from mkdocs_to_confluence.emitter.xhtml import emit
 from mkdocs_to_confluence.ir import (
     Admonition,
     CodeBlock,
+    ContentTabs,
     IRNode,
+    LineBreakNode,
     Paragraph,
     Section,
     TextNode,
     walk,
 )
+from mkdocs_to_confluence.ir.nodes import FootnoteRef, MathBlock, MathInlineNode
+from mkdocs_to_confluence.loader.config import ArithmatexConfig
 from mkdocs_to_confluence.parser import parse
 from mkdocs_to_confluence.parser.markdown import _make_anchor, _parse_info_string
 
@@ -1717,3 +1722,290 @@ class TestAdmonitionBodyOverIndent:
         )
         assert "<li><p><strong>Scope:</strong> test</p></li>" in xhtml
         assert "<p>- " not in xhtml
+
+
+# ── Backslash escapes (issue #61) ─────────────────────────────────────────────
+
+_MATH = ArithmatexConfig()
+
+
+def _inline(md: str, math: ArithmatexConfig | None = None) -> tuple[IRNode, ...]:
+    """Parse *md* as a single paragraph and return its inline children."""
+    nodes = parse(md, math=math)
+    assert len(nodes) == 1 and isinstance(nodes[0], Paragraph), nodes
+    return nodes[0].children
+
+
+def _text(nodes: tuple[IRNode, ...]) -> str:
+    """Concatenate the TextNode text found anywhere under *nodes*."""
+    return "".join(n.text for n in only(nodes, TextNode))  # type: ignore[attr-defined]
+
+
+class TestBackslashEscapes:
+    def test_issue_example_single_escape(self) -> None:
+        md = "Must start GB\\*EGO and be followed by at least 4 numbers"
+        assert emit(parse(md)) == "<p>Must start GB*EGO and be followed by at least 4 numbers</p>\n"
+
+    def test_issue_example_paired_escapes_do_not_make_emphasis(self) -> None:
+        md = "Must start GB\\*EGO or IE\\*EGO and be followed by at least 4 numbers"
+        assert emit(parse(md)) == (
+            "<p>Must start GB*EGO or IE*EGO and be followed by at least 4 numbers</p>\n"
+        )
+
+    @pytest.mark.parametrize("ch", list("\\`*_{}[]()>#+-.!|~^"))
+    def test_each_escapable_character_is_literal(self, ch: str) -> None:
+        children = _inline(f"a\\{ch}b")
+        assert children == (TextNode(text=f"a{ch}b"),)
+
+    @pytest.mark.parametrize("seq", ["\\d", "\\<", "\\$", "\\:", "\\&", "\\a"])
+    def test_non_escapable_character_keeps_backslash(self, seq: str) -> None:
+        assert _inline(f"x{seq}y") == (TextNode(text=f"x{seq}y"),)
+
+    def test_dollar_escapable_only_with_arithmatex(self) -> None:
+        assert _inline("cost \\$5", math=_MATH) == (TextNode(text="cost $5"),)
+        assert _inline("cost \\$5") == (TextNode(text="cost \\$5"),)
+
+    def test_double_backslash_is_one_backslash_and_does_not_escape_next(self) -> None:
+        children = _inline("a\\\\*b*")
+        assert children[0] == TextNode(text="a\\")
+        assert isinstance(children[1], ItalicNode)
+
+    def test_lone_backslash_at_end_of_inline_text(self) -> None:
+        nodes = parse("- item\\")
+        assert _text(nodes) == "item\\"
+
+    @pytest.mark.parametrize(
+        ("md", "kind", "inner"),
+        [
+            ("**a \\*\\* b**", BoldNode, "a ** b"),
+            ("__a \\_\\_ b__", BoldNode, "a __ b"),
+            ("*a \\* b*", ItalicNode, "a * b"),
+            ("~~a \\~~ b~~", StrikethroughNode, "a ~~ b"),
+            ("~a\\~b~", SubscriptNode, "a~b"),
+            ("^^a \\^^ b^^", InsertNode, "a ^^ b"),
+            ("^a\\^b^", SuperscriptNode, "a^b"),
+        ],
+    )
+    def test_escaped_delimiter_does_not_close(self, md: str, kind: type, inner: str) -> None:
+        children = _inline(md)
+        assert len(children) == 1 and isinstance(children[0], kind)
+        assert _text(children) == inner
+
+    def test_escape_inside_link_text_and_escaped_bracket(self) -> None:
+        children = _inline("[a \\] \\*b\\*](https://example.com/x)")
+        assert len(children) == 1 and isinstance(children[0], LinkNode)
+        assert _text(children) == "a ] *b*"
+
+    def test_link_href_stays_raw(self) -> None:
+        link = first(parse("[x](some\\_file.html)"), LinkNode)
+        assert link.href == "some\\_file.html"  # type: ignore[attr-defined]
+
+    def test_code_span_is_untouched(self) -> None:
+        assert _inline("`a\\*b`") == (CodeInlineNode(code="a\\*b"),)
+
+    def test_escaped_backtick_does_not_open_code(self) -> None:
+        assert _inline("\\`not code`") == (TextNode(text="`not code`"),)
+
+    def test_fenced_code_is_untouched(self) -> None:
+        code = first(parse("```\na\\*b\n```"), CodeBlock)
+        assert code.code == "a\\*b"  # type: ignore[attr-defined]
+
+    def test_heading(self) -> None:
+        section = first(parse("# Title \\*x\\*"), Section)
+        assert _text(section.title) == "Title *x*"  # type: ignore[attr-defined]
+
+    def test_escaped_hash_is_not_a_heading(self) -> None:
+        assert _inline("\\# not a heading") == (TextNode(text="# not a heading"),)
+
+    def test_list_item(self) -> None:
+        nodes = parse("- item \\*not italic\\*")
+        assert not only(nodes, ItalicNode)
+        assert _text(nodes) == "item *not italic*"
+
+    @pytest.mark.parametrize(
+        ("md", "text"),
+        [("\\- not a list", "- not a list"), ("1\\. not ordered", "1. not ordered"),
+         ("\\> not a quote", "> not a quote"), ("\\!!! note", "!!! note")],
+    )
+    def test_escaped_block_marker_is_paragraph_text(self, md: str, text: str) -> None:
+        assert _inline(md) == (TextNode(text=text),)
+
+    def test_table_escaped_pipe_does_not_split(self) -> None:
+        table = first(parse("| a | b |\n|---|---|\n| x \\| y | z |"), Table)
+        row = table.rows[0]  # type: ignore[attr-defined]
+        assert len(row.cells) == 2
+        assert _text(row.cells[0].children) == "x | y"
+
+    def test_table_pipe_in_code_span_does_not_split(self) -> None:
+        table = first(parse("| a | b |\n|---|---|\n| `x|y` | z |"), Table)
+        row = table.rows[0]  # type: ignore[attr-defined]
+        assert len(row.cells) == 2
+        assert row.cells[0].children == (CodeInlineNode(code="x|y"),)
+
+    def test_table_escaped_backslash_before_pipe_still_splits(self) -> None:
+        table = first(parse("| a | b |\n|---|---|\n| x \\\\| z |"), Table)
+        row = table.rows[0]  # type: ignore[attr-defined]
+        assert [_text(c.children) for c in row.cells] == ["x \\", "z"]
+
+    def test_table_cell_escapes(self) -> None:
+        table = first(parse("| a | b |\n|---|---|\n| GB\\*EGO | IE\\*EGO |"), Table)
+        row = table.rows[0]  # type: ignore[attr-defined]
+        assert [_text(c.children) for c in row.cells] == ["GB*EGO", "IE*EGO"]
+
+    @pytest.mark.parametrize(
+        ("title", "expected"),
+        [
+            ("GB\\*EGO", "GB*EGO"),
+            ("GB\\*EGO or IE\\*EGO", "GB*EGO or IE*EGO"),
+            ("**bold** and \\_x\\_", "bold and _x_"),
+            ("keep \\d", "keep \\d"),
+        ],
+    )
+    def test_admonition_title(self, title: str, expected: str) -> None:
+        adm = first(parse(f'!!! note "{title}"\n    body'), Admonition)
+        assert adm.title == expected  # type: ignore[attr-defined]
+
+    def test_tab_label(self) -> None:
+        tabs = first(parse('=== "A\\*B"\n    body'), ContentTabs)
+        assert tabs.tabs[0].label == "A*B"  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize(
+        ("backslashes", "has_break", "text"),
+        [(1, True, "a b"), (2, False, "a\\ b"), (3, True, "a\\ b")],
+    )
+    def test_trailing_backslashes_hard_break(self, backslashes: int, has_break: bool, text: str) -> None:
+        children = _inline("a" + "\\" * backslashes + "\nb")
+        assert bool(only(children, LineBreakNode)) is has_break
+        assert _text(children) == text
+
+    def test_escaped_footnote_reference_is_literal(self) -> None:
+        nodes = parse("See \\[^1].\n\n[^1]: Note")
+        paragraph = nodes[0]
+        assert not only((paragraph,), FootnoteRef)
+        assert _text((paragraph,)) == "See [^1]."
+
+
+# ── Math (pymdownx.arithmatex, issue #58) ─────────────────────────────────────
+
+
+class TestInlineMath:
+    def test_dollar_math_is_one_node_and_not_superscript(self) -> None:
+        assert _inline("$a^2$", math=_MATH) == (MathInlineNode(source="a^2", raw="$a^2$"),)
+
+    def test_round_math(self) -> None:
+        children = _inline("so \\(E = mc^2\\) holds", math=_MATH)
+        assert children[1] == MathInlineNode(source="E = mc^2", raw="\\(E = mc^2\\)")
+
+    @pytest.mark.parametrize("md", ["$a*b$ and $c*d$", "$x~y~z$", "$a \\\\ b$", "$a_1 + b_1$"])
+    def test_math_content_is_not_formatted(self, md: str) -> None:
+        children = _inline(md, math=_MATH)
+        assert only(children, MathInlineNode)
+        assert not only(children, ItalicNode) and not only(children, SubscriptNode)
+        assert not only(children, LineBreakNode)
+
+    def test_smart_dollar_prices_are_not_math(self) -> None:
+        assert _inline("$5 and $10", math=_MATH) == (TextNode(text="$5 and $10"),)
+
+    def test_smart_dollar_requires_hugging_content(self) -> None:
+        assert not only(_inline("a $ x $ b", math=_MATH), MathInlineNode)
+        loose = ArithmatexConfig(smart_dollar=False)
+        assert only(_inline("a $ x $ b", math=loose), MathInlineNode)
+
+    def test_escaped_dollar_is_not_an_opener(self) -> None:
+        children = _inline("\\$5 and $x$", math=_MATH)
+        assert children == (TextNode(text="$5 and "), MathInlineNode(source="x", raw="$x$"))
+
+    def test_escaped_backslash_before_dollar_still_opens(self) -> None:
+        children = _inline("\\\\$x$", math=_MATH)
+        assert children == (TextNode(text="\\"), MathInlineNode(source="x", raw="$x$"))
+
+    def test_math_in_code_span_is_code(self) -> None:
+        assert _inline("`$x^2$`", math=_MATH) == (CodeInlineNode(code="$x^2$"),)
+
+    def test_code_span_inside_dollars_wins(self) -> None:
+        children = _inline("$a `b` c$", math=_MATH)
+        assert not only(children, MathInlineNode)
+        assert CodeInlineNode(code="b") in children
+
+    def test_math_inside_emphasis_hides_its_delimiters(self) -> None:
+        children = _inline("*see $a*b$ here*", math=_MATH)
+        assert len(children) == 1 and isinstance(children[0], ItalicNode)
+        assert MathInlineNode(source="a*b", raw="$a*b$") in children[0].children
+
+    def test_math_inside_bold(self) -> None:
+        children = _inline("**bold $x^2$**", math=_MATH)
+        assert isinstance(children[0], BoldNode)
+        assert only(children, MathInlineNode)
+
+    def test_math_in_table_cell(self) -> None:
+        table = first(parse("| a | b |\n|---|---|\n| $x^2$ | y |", math=_MATH), Table)
+        cell = table.rows[0].cells[0]  # type: ignore[attr-defined]
+        assert cell.children == (MathInlineNode(source="x^2", raw="$x^2$"),)
+
+    def test_math_in_list_item_and_heading(self) -> None:
+        nodes = parse("# Area $r^2$\n\n- item $a*b$", math=_MATH)
+        assert len(only(nodes, MathInlineNode)) == 2
+        assert not only(nodes, ItalicNode) and not only(nodes, SuperscriptNode)
+
+    def test_disabled_round_syntax_leaves_escaped_parens(self) -> None:
+        dollar_only = ArithmatexConfig(inline_round=False)
+        assert _inline("\\(x\\)", math=dollar_only) == (TextNode(text="(x)"),)
+
+    def test_without_arithmatex_dollars_are_text(self) -> None:
+        children = _inline("$a$ and \\(b\\)")
+        assert not only(children, MathInlineNode)
+        assert _text(children) == "$a$ and (b)"
+
+    def test_admonition_title_keeps_math_source(self) -> None:
+        adm = first(parse('!!! note "Area $a*b$ \\*"\n    body', math=_MATH), Admonition)
+        assert adm.title == "Area $a*b$ *"  # type: ignore[attr-defined]
+
+
+class TestBlockMath:
+    def test_dollar_block(self) -> None:
+        nodes = parse("$$\n\\frac{a}{b}\n$$", math=_MATH)
+        assert nodes == (MathBlock(source="\n\\frac{a}{b}\n", raw="$$\n\\frac{a}{b}\n$$"),)
+
+    def test_single_line_dollar_block(self) -> None:
+        assert parse("$$x^2$$", math=_MATH) == (MathBlock(source="x^2", raw="$$x^2$$"),)
+
+    def test_square_block(self) -> None:
+        nodes = parse("\\[\\int_0^1 x\\,dx\\]", math=_MATH)
+        assert nodes == (MathBlock(source="\\int_0^1 x\\,dx", raw="\\[\\int_0^1 x\\,dx\\]"),)
+
+    def test_begin_environment_block_keeps_environment(self) -> None:
+        md = "\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}"
+        assert parse(md, math=_MATH) == (MathBlock(source=md, raw=md),)
+
+    def test_block_lines_that_look_like_markdown_stay_math(self) -> None:
+        md = "$$\na * b\n- c\n# d\n$$"
+        nodes = parse(md, math=_MATH)
+        assert nodes == (MathBlock(source="\na * b\n- c\n# d\n", raw=md),)
+
+    def test_block_between_paragraphs(self) -> None:
+        nodes = parse("Before\n\n$$\nx\n$$\n\nAfter", math=_MATH)
+        assert [type(n) for n in nodes] == [Paragraph, MathBlock, Paragraph]
+
+    def test_dollars_inside_a_paragraph_are_not_a_block(self) -> None:
+        nodes = parse("text\n$$x$$", math=_MATH)
+        assert not only(nodes, MathBlock)
+
+    def test_block_in_admonition(self) -> None:
+        nodes = parse("!!! note\n    $$\n    x^2\n    $$", math=_MATH)
+        assert only(nodes, MathBlock)
+
+    def test_disabled_block_syntax(self) -> None:
+        no_dollar = ArithmatexConfig(block_dollar=False)
+        assert not only(parse("$$\nx\n$$", math=no_dollar), MathBlock)
+
+    def test_without_arithmatex_no_block(self) -> None:
+        assert not only(parse("$$\nx\n$$"), MathBlock)
+
+    def test_math_in_fenced_code_is_code(self) -> None:
+        nodes = parse("```\n$$\nx\n$$\n```", math=_MATH)
+        assert not only(nodes, MathBlock)
+        assert first(nodes, CodeBlock).code == "$$\nx\n$$"  # type: ignore[attr-defined]
+
+    def test_list_does_not_swallow_following_math(self) -> None:
+        nodes = parse("- a\n\n$$x$$", math=_MATH)
+        assert isinstance(nodes[0], BulletList) and isinstance(nodes[1], MathBlock)

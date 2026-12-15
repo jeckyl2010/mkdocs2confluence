@@ -88,6 +88,21 @@ class CodeInlineNode(IRNode):
 
 
 @dataclass(frozen=True)
+class MathInlineNode(IRNode):
+    """Inline TeX math (``$...$`` or ``\\(...\\)``, pymdownx.arithmatex).
+
+    ``source`` is the TeX between the delimiters; ``raw`` is the formula as
+    written, delimiters included.  When ``attachment_name`` is set the emitter
+    renders the uploaded image; otherwise it shows ``raw`` as inline code.
+    """
+
+    source: str
+    raw: str
+    attachment_name: str | None = None
+    local_path: Path | None = None  # set by the math transform; used by preview renderer
+
+
+@dataclass(frozen=True)
 class LinkNode(IRNode):
     """A hyperlink, internal or external.
 
@@ -391,6 +406,22 @@ class PlantUMLDiagram(IRNode):
     source: str
     attachment_name: str | None = None
     local_path: Path | None = None  # set by plantuml transform; used by preview renderer
+
+
+@dataclass(frozen=True)
+class MathBlock(IRNode):
+    """Display TeX math (``$$...$$``, ``\\[...\\]`` or ``\\begin{env}...\\end{env}``).
+
+    ``source`` is the TeX between the delimiters (for the ``\\begin`` form, the
+    whole environment); ``raw`` is the block as written.  When
+    ``attachment_name`` is set the emitter renders the uploaded image; otherwise
+    it falls back to a code block showing ``raw``.
+    """
+
+    source: str
+    raw: str
+    attachment_name: str | None = None
+    local_path: Path | None = None  # set by the math transform; used by preview renderer
 
 
 @dataclass(frozen=True)

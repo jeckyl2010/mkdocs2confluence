@@ -52,6 +52,7 @@ import contextlib
 import html
 import re
 import textwrap
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Union
 
@@ -79,6 +80,8 @@ from mkdocs_to_confluence.ir.nodes import (
     LineBreakNode,
     LinkNode,
     ListItem,
+    MathBlock,
+    MathInlineNode,
     MermaidDiagram,
     OrderedList,
     Paragraph,
@@ -94,33 +97,49 @@ from mkdocs_to_confluence.ir.nodes import (
     TableRow,
     TextNode,
 )
+from mkdocs_to_confluence.loader.config import ArithmatexConfig
+
+# The math syntax of the parse() / parse_inline() call in progress, read by the
+# tokenizer and the inline scanner.  Only those two set it, and they reset it
+# when they return, so no setting outlives the call that passed it.
+_current_math: ContextVar[ArithmatexConfig | None] = ContextVar("_current_math", default=None)
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
 
-def parse(text: str) -> tuple[IRNode, ...]:
+def parse(text: str, *, math: ArithmatexConfig | None = None) -> tuple[IRNode, ...]:
     """Parse *text* (preprocessed markdown) into a tuple of top-level IR nodes.
 
     Args:
         text: Preprocessed markdown content (includes already resolved).
+        math: The pymdownx.arithmatex syntax to recognise, or ``None`` when the
+            extension is not enabled (dollars and ``\\(`` are then plain text).
 
     Returns:
         A tuple of top-level :class:`~ir.IRNode` instances.  Headings create
         nested :class:`~ir.Section` trees; everything else becomes a direct
         child of its enclosing section or of the document root.
     """
-    tokens = _tokenize(text)
-    return _build_tree(tokens)
+    token = _current_math.set(math)
+    try:
+        tokens = _tokenize(text)
+        return _build_tree(tokens)
+    finally:
+        _current_math.reset(token)
 
 
-def parse_inline(text: str) -> tuple[IRNode, ...]:
+def parse_inline(text: str, *, math: ArithmatexConfig | None = None) -> tuple[IRNode, ...]:
     """Parse a standalone snippet of inline markdown into IR inline nodes.
 
     Used for one-line fragments that live outside the main document flow,
     e.g. abbreviation definitions, where links and other inline formatting
-    must still be honoured.
+    must still be honoured.  *math* is as for :func:`parse`.
     """
-    return _parse_inline(text)
+    token = _current_math.set(math)
+    try:
+        return _parse_inline(text)
+    finally:
+        _current_math.reset(token)
 
 
 # ── Internal token types ──────────────────────────────────────────────────────
@@ -225,6 +244,12 @@ class _GridCardsToken:
     cards: list[list[_Token]]  # each inner list = tokens for one card
 
 
+@dataclass
+class _MathBlockToken:
+    source: str  # TeX between the delimiters (the whole environment for \begin)
+    raw: str  # the block as written
+
+
 _Token = Union[
     _HeadingToken,
     _CodeToken,
@@ -239,6 +264,7 @@ _Token = Union[
     _FootnoteDefToken,
     _DefListToken,
     _GridCardsToken,
+    _MathBlockToken,
 ]
 
 
@@ -271,9 +297,45 @@ def _strip_md_inline(text: str) -> str:
     """Remove inline Markdown formatting markers from a plain-text string.
 
     Used for titles that land in ``ac:parameter`` elements (plain text only).
-    ``**bold**`` → ``bold``, ``*italic*`` → ``italic``, etc.
+    ``**bold**`` → ``bold``, ``*italic*`` → ``italic``, etc.  Code spans keep
+    their content as written, a backslash escape becomes its character, and
+    inline math keeps its source; none of them is read for formatting markers.
     """
-    return _INLINE_MD_RE.sub(lambda m: next(g for g in m.groups() if g is not None), text)
+    kept: list[str] = []
+
+    def keep(s: str) -> str:
+        kept.append(s)
+        return f"\x02{len(kept) - 1}\x03"
+
+    math = _current_math.get()
+    escapable = _escapable()
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "`":
+            end = _code_span_end(text, i)
+            if end is not None:
+                ticks = len(text[i:]) - len(text[i:].lstrip("`"))
+                out.append(keep(text[i + ticks : end - ticks]))
+                i = end
+                continue
+        if math is not None:
+            span = _match_inline_math(text, i, math)
+            if span is not None:
+                out.append(keep(text[i : span[1]]))
+                i = span[1]
+                continue
+        if text[i] == "\\" and i + 1 < n and text[i + 1] in escapable:
+            out.append(keep(text[i + 1]))
+            i += 2
+            continue
+        out.append(text[i])
+        i += 1
+    stripped = _INLINE_MD_RE.sub(
+        lambda m: next(g for g in m.groups() if g is not None), "".join(out)
+    )
+    return re.sub(r"\x02(\d+)\x03", lambda m: kept[int(m.group(1))], stripped)
 
 # Matches a horizontal rule (3+ dashes, stars, or underscores alone on a line).
 _HR_RE = re.compile(r'^(?:-{3,}|\*{3,}|_{3,})\s*$')
@@ -499,6 +561,13 @@ def _tokenize(text: str) -> list[_Token]:
                     highlight_lines=hl,
                 )
             )
+            continue
+
+        # ── Block math (pymdownx.arithmatex) ─────────────────────────────────
+        math_block = _match_math_block(lines, i)
+        if math_block is not None:
+            math_token, i = math_block
+            tokens.append(math_token)
             continue
 
         # ── ATX heading ──────────────────────────────────────────────────────
@@ -861,13 +930,51 @@ def _parse_info_string(
 
 
 def _split_table_row(line: str) -> list[str]:
-    """Split a GFM table row into trimmed cell strings."""
+    """Split a GFM table row into trimmed cell strings.
+
+    As in Python-Markdown's tables extension, an escaped pipe (``\\|``) and a
+    pipe inside a code span do not split; both stay in the cell as written, for
+    the inline parser to resolve.
+    """
     s = line.strip()
     if s.startswith("|"):
         s = s[1:]
-    if s.endswith("|"):
+    if s.endswith("|") and not _is_escaped(s, len(s) - 1):
         s = s[:-1]
-    return [c.strip() for c in s.split("|")]
+    cells: list[str] = []
+    current: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n:
+            current.append(s[i : i + 2])
+            i += 2
+            continue
+        if ch == "`":
+            end = _code_span_end(s, i)
+            if end is not None:
+                current.append(s[i:end])
+                i = end
+                continue
+            ticks = len(s[i:]) - len(s[i:].lstrip("`"))
+            current.append(s[i : i + ticks])
+            i += ticks
+            continue
+        if ch == "|":
+            cells.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
+def _is_escaped(text: str, index: int) -> bool:
+    """True when *text[index]* is preceded by an odd number of backslashes."""
+    run = len(text[:index]) - len(text[:index].rstrip("\\"))
+    return run % 2 == 1
 
 
 def _parse_table_aligns(sep_line: str) -> list[str | None]:
@@ -931,6 +1038,139 @@ def _normalize_key(key: str) -> str:
     return _KEY_NAMES.get(key.lower(), key.title())
 
 
+# ── Backslash escapes and math ────────────────────────────────────────────────
+
+# Characters a backslash escapes: Python-Markdown's ESCAPED_CHARS, plus ``|``
+# (added by its tables extension) and ``~`` / ``^`` (added by pymdownx.tilde and
+# pymdownx.caret, whose syntax mk2conf implements).  ``<`` is not escapable, as in
+# Python-Markdown, so ``\\<`` keeps its backslash.
+_ESCAPABLE: frozenset[str] = frozenset("\\`*_{}[]()>#+-.!|~^")
+# pymdownx.arithmatex adds ``$``, so ``\\$`` is a literal dollar when math is on.
+_ESCAPABLE_WITH_MATH: frozenset[str] = _ESCAPABLE | {"$"}
+
+
+def _escapable() -> frozenset[str]:
+    return _ESCAPABLE_WITH_MATH if _current_math.get() is not None else _ESCAPABLE
+
+
+def _code_span_end(text: str, i: int) -> int | None:
+    """Return the index just past the code span opening at *text[i]*, or ``None``."""
+    j = i
+    while j < len(text) and text[j] == "`":
+        j += 1
+    close_idx = text.find(text[i:j], j)
+    return None if close_idx == -1 else close_idx + (j - i)
+
+
+def _math_content_end(text: str, start: int, closer: str) -> int:
+    """Return where inline math content that starts at *start* stops.
+
+    Mirrors pymdownx.arithmatex: dollar content is ``(?:\\.|[^\\$])*`` and round
+    content is ``(?:\\[^)]|[^\\])*``.  A code span also stops it, because
+    Python-Markdown matches code spans before math.
+    """
+    k = start
+    n = len(text)
+    while k < n:
+        ch = text[k]
+        if ch == "\\":
+            if k + 1 >= n or (closer == ")" and text[k + 1] == ")"):
+                break
+            k += 2
+            continue
+        if (closer == "$" and ch == "$") or (ch == "`" and _code_span_end(text, k) is not None):
+            break
+        k += 1
+    return k
+
+
+def _match_inline_math(text: str, i: int, math: ArithmatexConfig) -> tuple[str, int] | None:
+    """Return ``(tex, end)`` for inline math opening at *text[i]*, else ``None``.
+
+    Follows pymdownx.arithmatex: the closer must sit where the content stops.
+    With smart dollars a ``$`` must hug its content on both sides, so
+    ``$5 and $10`` is not math.
+    """
+    if math.inline_dollar and text[i] == "$":
+        start = i + 1
+        if math.smart_dollar and start < len(text) and text[start].isspace():
+            return None
+        stop = _math_content_end(text, start, "$")
+        if (
+            stop > start
+            and text.startswith("$", stop)
+            and not (math.smart_dollar and text[stop - 1].isspace())
+        ):
+            return text[start:stop], stop + 1
+        return None
+    if math.inline_round and text.startswith("\\(", i):
+        start = i + 2
+        stop = _math_content_end(text, start, ")")
+        if stop > start and text.startswith("\\)", stop):
+            return text[start:stop], stop + 2
+    return None
+
+
+# pymdownx.arithmatex's block patterns, used as written there so a block is math
+# exactly when MkDocs would render it as math.  A block is a run of non-blank
+# lines, and the pattern must match all of it.
+_DOLLAR_BLOCK = r"(?P<dollar>[$]{2})(?P<math>((?:\\.|[^\\])+?))(?P=dollar)"
+_TEX_BLOCK = r"(?P<math2>\\begin\{(?P<env>[a-z]+\*?)\}(?:\\.|[^\\])+?\\end\{(?P=env)\})"
+_BRACKET_BLOCK = r"\\\[(?P<math3>(?:\\[^\]]|[^\\])+?)\\\]"
+
+
+def _match_math_block(lines: list[str], i: int) -> tuple[_MathBlockToken, int] | None:
+    """Return the block math token starting at *lines[i]* and the next line index."""
+    math = _current_math.get()
+    if math is None:
+        return None
+    alternatives = [
+        pattern
+        for enabled, pattern in (
+            (math.block_dollar, _DOLLAR_BLOCK),
+            (math.block_square, _BRACKET_BLOCK),
+            (math.block_begin, _TEX_BLOCK),
+        )
+        if enabled
+    ]
+    if not alternatives or not lines[i].startswith(("$$", "\\[", "\\begin{")):
+        return None
+    end = i
+    while end < len(lines) and lines[end].strip():
+        end += 1
+    raw = "\n".join(lines[i:end])
+    m = re.match(r"(?s)^(?:%s)[ ]*$" % "|".join(alternatives), raw)
+    if m is None:
+        return None
+    groups = m.groupdict()
+    source = groups.get("math") or groups.get("math2") or groups.get("math3") or ""
+    return _MathBlockToken(source=source, raw=raw.rstrip()), end
+
+
+def _find_closer(text: str, delim: str, start: int) -> int:
+    """Return the index of the first *delim* at or after *start*, or -1.
+
+    A backslash-escaped delimiter and one inside inline math do not count.
+    """
+    math = _current_math.get()
+    escapable = _escapable()
+    k = start
+    n = len(text)
+    while k < n:
+        if math is not None:
+            span = _match_inline_math(text, k, math)
+            if span is not None:
+                k = span[1]
+                continue
+        if text[k] == "\\" and k + 1 < n and text[k + 1] in escapable:
+            k += 2
+            continue
+        if text.startswith(delim, k):
+            return k
+        k += 1
+    return -1
+
+
 # ── Inline parser ─────────────────────────────────────────────────────────────
 
 
@@ -945,18 +1185,44 @@ def _parse_inline(text: str, fn_map: dict[str, int] | None = None) -> tuple[IRNo
 
 def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode]:
     _fn = fn_map or {}
+    math = _current_math.get()
+    escapable = _escapable()
     nodes: list[IRNode] = []
     buf = ""
+    # Text already decoded, ahead of buf: an escaped character lands here so that
+    # html.unescape never reads it as part of an entity.
+    decoded = ""
     i = 0
     n = len(text)
 
     def flush() -> None:
-        nonlocal buf
-        if buf:
-            nodes.append(TextNode(text=html.unescape(buf)))
-            buf = ""
+        nonlocal buf, decoded
+        out = decoded + html.unescape(buf)
+        if out:
+            nodes.append(TextNode(text=out))
+        buf = ""
+        decoded = ""
 
     while i < n:
+        # Inline math comes before escapes and every other rule, as in
+        # Python-Markdown where arithmatex runs ahead of them; only code spans
+        # (handled positionally, as they open first) take precedence.
+        if math is not None and text[i] in "$\\":
+            span = _match_inline_math(text, i, math)
+            if span is not None:
+                flush()
+                tex, end = span
+                nodes.append(MathInlineNode(source=tex, raw=text[i:end]))
+                i = end
+                continue
+
+        # Backslash escape: the character is literal and opens no syntax.
+        if text[i] == "\\" and i + 1 < n and text[i + 1] in escapable:
+            decoded += html.unescape(buf) + text[i + 1]
+            buf = ""
+            i += 2
+            continue
+
         # Keyboard keys: ++ctrl+alt+del++ (pymdownx.keys)
         if text[i] == "+" and text[i : i + 2] == "++":
             m = _KEYS_RE.match(text, i)
@@ -1037,7 +1303,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
 
         # Link: [text](href)
         if text[i] == "[":
-            m = re.match(r"\[([^\]]*)\]\(([^)]*)\)", text[i:])
+            m = re.match(r"\[((?:\\.|[^\]\\])*)\]\(([^)]*)\)", text[i:])
             if m:
                 flush()
                 inner = _scan_inline(m.group(1), _fn)
@@ -1048,7 +1314,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
         # Bold: **text** or __text__
         if text[i : i + 2] in ("**", "__"):
             delim = text[i : i + 2]
-            close_idx = text.find(delim, i + 2)
+            close_idx = _find_closer(text, delim, i + 2)
             if close_idx != -1:
                 flush()
                 inner = _scan_inline(text[i + 2 : close_idx], _fn)
@@ -1058,7 +1324,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
 
         # Strikethrough: ~~text~~
         if text[i : i + 2] == "~~":
-            close_idx = text.find("~~", i + 2)
+            close_idx = _find_closer(text, "~~", i + 2)
             if close_idx != -1:
                 flush()
                 inner = _scan_inline(text[i + 2 : close_idx], _fn)
@@ -1068,7 +1334,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
 
         # Subscript: ~text~ (single tilde, checked after ~~ strikethrough)
         if text[i] == "~" and (i + 1 >= len(text) or text[i + 1] != "~"):
-            close_idx = text.find("~", i + 1)
+            close_idx = _find_closer(text, "~", i + 1)
             if close_idx != -1 and close_idx > i + 1:
                 flush()
                 inner = _scan_inline(text[i + 1 : close_idx], _fn)
@@ -1078,7 +1344,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
 
         # Insert (underline): ^^text^^  — checked before single ^
         if text[i : i + 2] == "^^":
-            close_idx = text.find("^^", i + 2)
+            close_idx = _find_closer(text, "^^", i + 2)
             if close_idx != -1:
                 flush()
                 inner = _scan_inline(text[i + 2 : close_idx], _fn)
@@ -1088,7 +1354,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
 
         # Superscript: ^text^
         if text[i] == "^":
-            close_idx = text.find("^", i + 1)
+            close_idx = _find_closer(text, "^", i + 1)
             if close_idx != -1 and close_idx > i + 1:
                 flush()
                 inner = _scan_inline(text[i + 1 : close_idx], _fn)
@@ -1098,7 +1364,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
 
         # Italic: *text* — only for *, not _ (avoids false positives in code)
         if text[i] == "*":
-            close_idx = text.find("*", i + 1)
+            close_idx = _find_closer(text, "*", i + 1)
             if close_idx != -1 and close_idx > i + 1:
                 flush()
                 inner = _scan_inline(text[i + 1 : close_idx], _fn)
@@ -1353,6 +1619,9 @@ def _build_tree(
             )
             _append_content(DefinitionList(items=dl_items), stack, root)
 
+        elif isinstance(token, _MathBlockToken):
+            _append_content(MathBlock(source=token.source, raw=token.raw), stack, root)
+
         elif isinstance(token, _GridCardsToken):
             card_ir = tuple(
                 _build_tree(card_tokens, fn_map=_fn)
@@ -1407,11 +1676,12 @@ def _append_content(
 def _paragraph_node(token: _ParagraphToken, fn_map: dict[str, int] | None = None) -> Paragraph:
     """Convert a paragraph token into a :class:`~ir.Paragraph` node."""
     # Trailing backslash on a line is a hard line break (CommonMark / pymdownx.escapeall).
-    # Preserve it as <br> so the inline parser can detect it.
+    # Preserve it as <br> so the inline parser can detect it.  Only an odd run
+    # breaks: in ``a\\\\`` the backslashes escape each other into one literal ``\\``.
     parts: list[str] = []
     for line in token.lines:
         stripped = line.strip()
-        if stripped.endswith("\\"):
+        if _is_escaped(stripped, len(stripped)):
             parts.append(stripped[:-1] + "<br>")
         else:
             parts.append(stripped)

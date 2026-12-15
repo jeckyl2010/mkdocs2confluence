@@ -35,16 +35,13 @@ from mkdocs_to_confluence.transforms._kroki import (
     render_diagrams,
 )
 from mkdocs_to_confluence.transforms._kroki import (
+    looks_like_svg as _looks_like_svg,
+)
+from mkdocs_to_confluence.transforms._kroki import (
     warn as _warn,
 )
 
 _CACHE_DIR = Path.home() / ".cache" / "mk2conf" / "plantuml"
-
-
-def _looks_like_svg(data: bytes) -> bool:
-    """Heuristic: does *data* look like a valid SVG document?"""
-    head = data[:512].lstrip()
-    return head.startswith(b"<?xml") or head.startswith(b"<svg") or b"<svg" in head
 
 
 def _cache_path(source: str) -> Path:

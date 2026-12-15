@@ -39,6 +39,7 @@ from mkdocs_to_confluence.transforms.captions import resolve_captions
 from mkdocs_to_confluence.transforms.editlink import attach_source_url
 from mkdocs_to_confluence.transforms.footer import build_source_footer
 from mkdocs_to_confluence.transforms.internallinks import resolve_internal_links
+from mkdocs_to_confluence.transforms.math import render_math
 from mkdocs_to_confluence.transforms.mermaid import render_mermaid_diagrams
 from mkdocs_to_confluence.transforms.plantuml import render_plantuml_diagrams
 
@@ -78,12 +79,12 @@ def compile_page(
     link_defs = collect_link_defs(preprocessed)
     preprocessed = expand_link_refs(preprocessed, link_defs)
     preprocessed = strip_link_defs(preprocessed)
-    ir_nodes = parse(preprocessed)
+    ir_nodes = parse(preprocessed, math=config.arithmatex)
     ir_nodes = strip_links_in_admonition_titles(ir_nodes, node.docs_path or "")
     if is_section_index and (config.confluence is None or config.confluence.children_macro):
         ir_nodes = ir_nodes + (ChildrenMacro(),)
     # Parse definitions as inline markdown so links etc. survive into the glossary.
-    parsed_abbrevs = {abbr: parse_inline(defn) for abbr, defn in abbrevs.items()}
+    parsed_abbrevs = {abbr: parse_inline(defn, math=config.arithmatex) for abbr, defn in abbrevs.items()}
     ir_nodes = apply_abbreviations(ir_nodes, parsed_abbrevs, page_text=preprocessed)
     ir_nodes, attachments = resolve_local_assets(
         ir_nodes,
@@ -101,14 +102,23 @@ def compile_page(
     )
     ir_nodes = resolve_attachment_previews(ir_nodes, enabled=attachment_preview)
     mermaid_render = config.confluence.mermaid_render if config.confluence else "kroki"
+    kroki_url = (
+        mermaid_render[len("kroki:"):] if mermaid_render.startswith("kroki:") else DEFAULT_KROKI_URL
+    )
     if mermaid_render != "none":
-        kroki_url = (
-            mermaid_render[len("kroki:"):] if mermaid_render.startswith("kroki:") else DEFAULT_KROKI_URL
-        )
         ir_nodes, mermaid_attachments = render_mermaid_diagrams(ir_nodes, kroki_url, quiet=quiet)
         attachments = attachments + mermaid_attachments
         ir_nodes, plantuml_attachments = render_plantuml_diagrams(ir_nodes, kroki_url, quiet=quiet)
         attachments = attachments + plantuml_attachments
+    # math: kroki is its own opt-in, so it renders even when mermaid_render is none.
+    ir_nodes, math_attachments = render_math(
+        ir_nodes,
+        mode=config.confluence.math if config.confluence else "code",
+        page_path=node.docs_path or node.title,
+        kroki_url=kroki_url,
+        quiet=quiet,
+    )
+    attachments = attachments + math_attachments
     effective_link_map = link_map if link_map is not None else {}
     if node.docs_path:
         ir_nodes = resolve_internal_links(ir_nodes, effective_link_map, node.docs_path)

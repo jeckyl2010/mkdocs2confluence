@@ -105,6 +105,8 @@ If Kroki is unreachable the run continues, falling back to the `code` macro for 
 
 **Automatic mermaid.ink fallback:** when using the public `kroki.io` service and a diagram receives a 504 timeout, mk2conf retries via [mermaid.ink](https://mermaid.ink) transparently. Self-hosted Kroki instances never contact mermaid.ink.
 
+`math: kroki` renders `pymdownx.arithmatex` formulas through the same Kroki URL (`https://kroki.io` when `mermaid_render` is `kroki` or `none`); see [Math](features.md#math).
+
 ### Styling from extra.css
 
 If `mkdocs.yml` lists `extra_css:` files, mk2conf reads them and applies a whitelisted set of CSS properties as inline `style="..."` attributes on Confluence output.

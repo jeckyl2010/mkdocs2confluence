@@ -31,7 +31,9 @@
 | `[text](file.pdf)` | `<ac:link><ri:attachment .../>` (uploaded as attachment) |
 | `![alt](src)` | `<ac:image>` with `<ri:attachment>` (local) or `<ri:url>` (remote) |
 | `![alt](src){ width="400" }` | `<ac:image ac:width="400">` — also supports `height` and `align` |
-| `<br>` / `<br/>` / trailing `\` | `<br />` |
+| `<br>` / `<br/>` / trailing `\` | `<br />` — an even run of trailing backslashes is escaped backslashes, not a break |
+| Backslash escapes `\*`, `\_`, `\\|` … | The literal character, opening no formatting. Escapable: `\` `` ` `` `*` `_` `{` `}` `[` `]` `(` `)` `>` `#` `+` `-` `.` `!` `\|` `~` `^`, plus `$` with `pymdownx.arithmatex`. Any other backslash is kept. Code spans, code blocks and link targets are left as written |
+| Math `$...$` / `\(...\)` (pymdownx.arithmatex) | Inline code showing the formula, or an inline SVG image with `confluence.math: kroki` — see [Math](#math) |
 | `<sub>` / `<sup>` / `<u>` / `<small>` | Direct XHTML passthrough |
 | `<mark>text</mark>` | `<span style="background-color: yellow;">` |
 | `<kbd>text</kbd>` | `<code>` |
@@ -56,7 +58,45 @@
 | Internal links `[text](page.md)` | Native Confluence page link; `#fragment` anchors preserved |
 | `awesome-pages` nav (`.pages` files) | Fully supported |
 | Edit link banner | `info` macro linking back to source in GitHub/GitLab |
+| Math blocks `$$...$$` / `\[...\]` / `\begin{env}` (pymdownx.arithmatex) | `code` macro showing the formula, or a centred SVG image with `confluence.math: kroki` — see [Math](#math) |
 | Grid cards `<div class="grid cards" markdown>` | Native `ac:layout` multi-column sections (auto-detects 1/2/3 columns from card count) |
+
+## Math
+
+When `markdown_extensions` in `mkdocs.yml` enables `pymdownx.arithmatex`, mk2conf
+recognises the same math MkDocs does and keeps every formula intact — `$a^2$` no
+longer turns into a superscript, `*` and `_` inside a formula are not emphasis, and
+`\\` inside a formula is not a line break.
+
+- Inline: `$...$` and `\(...\)`. With arithmatex's default `smart_dollar: true`,
+  a `$` must hug its content, so `$5 and $10` stays plain text. `\$` is a literal
+  dollar.
+- Block: a paragraph that is entirely `$$...$$`, `\[...\]` or
+  `\begin{env}...\end{env}`.
+- `smart_dollar`, `inline_syntax` and `block_syntax` are honoured.
+- Math inside code spans and code blocks stays code.
+
+Confluence Cloud cannot render TeX, so `confluence.math` picks the degradation:
+
+```yaml
+confluence:
+  math: code    # default: show each formula as written
+  # math: kroki # render each formula to an SVG attachment
+```
+
+| `math` | Inline math | Block math |
+|---|---|---|
+| `code` (default) | Inline code with the formula as written, e.g. `$a^2$` | `code` macro with the block as written |
+| `kroki` | SVG image in the line of text | Centred SVG image |
+
+With `code`, a warning per page counts the formulas shown as source. With
+`kroki`, each formula is compiled as a standalone LaTeX document (`amsmath` and
+`amssymb` loaded) by Kroki's TikZ endpoint, cached under
+`~/.cache/mk2conf/math/`, and uploaded as an SVG attachment with the TeX source as
+its alt text. A formula that does not compile falls back to the `code` rendering
+with a warning naming it. **Formulas are sent to the Kroki server**, as Mermaid and
+PlantUML diagrams are: the URL from `mermaid_render: kroki:<url>`, otherwise
+`https://kroki.io`.
 
 ## Image captions
 
@@ -221,4 +261,6 @@ MkDocs abbreviation definitions (`*[ABBR]: Full term`) are rendered as inline su
 | **Page ordering** | Confluence sorts child pages alphabetically; the v2 REST API has no write endpoint for ordering. |
 | **Code language aliases** | Short aliases (`py`, `js`, `yml`, `ts`, `sh`) are passed through as-is; Confluence requires full language names for syntax highlighting. |
 | **Unrecognised blocks** | Preserved as a visible `warning` macro — no content is silently lost. |
+| **Inline math images** (`math: kroki`) | An inline formula is an image sitting on the text baseline, so formulas with descenders or fractions sit slightly high. Numbered environments (`align`, `equation`) show LaTeX's equation numbers. |
+| **Pipes in table-cell math** | As in MkDocs, a `\|` splits a table cell even inside `$...$`; write `\vert` (or `\mid`) instead. |
 | **Links in admonition titles** | Confluence macro titles are plain text and cannot hold links. A Markdown link in an admonition title is reduced to its link text and a transpiler warning is emitted — move the link into the admonition body to keep it clickable. |

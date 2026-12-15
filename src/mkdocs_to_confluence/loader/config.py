@@ -22,6 +22,26 @@ class ConfigError(ValueError):
 # they are source files (CI pipelines, tool configs), not reader-facing content.
 DEFAULT_EXCLUDE_ATTACHMENTS: tuple[str, ...] = (".yml", ".yaml")
 
+# How math is rendered on Confluence: "code" shows the TeX source, "kroki"
+# renders each formula to an SVG attachment through Kroki's TikZ endpoint.
+MATH_MODES: tuple[str, ...] = ("code", "kroki")
+
+
+@dataclass(frozen=True)
+class ArithmatexConfig:
+    """The math syntax enabled by ``pymdownx.arithmatex`` in ``markdown_extensions``.
+
+    Mirrors the extension's own options and defaults, so the parser recognises
+    exactly the delimiters MkDocs would.
+    """
+
+    smart_dollar: bool = True  # ``$`` must hug its content: "$5 and $10" is not math
+    inline_dollar: bool = True  # $...$
+    inline_round: bool = True  # \(...\)
+    block_dollar: bool = True  # $$...$$
+    block_square: bool = True  # \[...\]
+    block_begin: bool = True  # \begin{env}...\end{env}
+
 
 @dataclass(frozen=True)
 class ConfluenceConfig:
@@ -49,6 +69,7 @@ class ConfluenceConfig:
     # {"value-driver": "tip"}.  Kinds absent here fall back to the built-in
     # mapping, then to "success".  Emitter owns the target vocabulary.
     admonitions: dict[str, str] = field(default_factory=dict)
+    math: str = "code"  # one of MATH_MODES
 
 
 @dataclass(frozen=True)
@@ -63,6 +84,8 @@ class MkDocsConfig:
     site_url: str | None = None  # e.g. "https://example.github.io/" — None means no published-page link
     confluence: ConfluenceConfig | None = None
     extra_styles: ExtraStyles | None = None
+    # Set when markdown_extensions enables pymdownx.arithmatex; None means no math syntax.
+    arithmatex: ArithmatexConfig | None = None
 
     def page_edit_url(self, docs_path: str) -> str | None:
         """Return the full edit URL for *docs_path*, or ``None`` if not configured."""
@@ -146,6 +169,52 @@ def _default_edit_uri(repo_url: str | None) -> str | None:
         return "edit/main/docs/"
     if hostname == "gitlab.com" or hostname.endswith(".gitlab.com") or "gitlab" in hostname:
         return "-/edit/master/docs/"
+    return None
+
+
+_ARITHMATEX = "pymdownx.arithmatex"
+
+
+def _syntax_names(value: object, default: tuple[str, ...]) -> frozenset[str]:
+    """Return the syntax names in an arithmatex ``*_syntax`` option, or *default*."""
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return frozenset(value)
+    return frozenset(default)
+
+
+def _arithmatex_config(raw_extensions: object) -> ArithmatexConfig | None:
+    """Return the arithmatex settings from a raw ``markdown_extensions`` value.
+
+    MkDocs accepts the value as a list of names or single-key mappings, or as one
+    mapping of name to options.  Option values of the wrong type fall back to the
+    extension's defaults, the same values arithmatex itself starts from.
+    """
+    entries: list[object]
+    if isinstance(raw_extensions, dict):
+        entries = [{k: v} for k, v in raw_extensions.items()]
+    elif isinstance(raw_extensions, list):
+        entries = list(raw_extensions)
+    else:
+        return None
+
+    for entry in entries:
+        if entry == _ARITHMATEX:
+            return ArithmatexConfig()
+        if isinstance(entry, dict) and _ARITHMATEX in entry:
+            options = entry[_ARITHMATEX]
+            if not isinstance(options, dict):
+                return ArithmatexConfig()
+            smart_dollar = options.get("smart_dollar", True)
+            inline = _syntax_names(options.get("inline_syntax"), ("dollar", "round"))
+            block = _syntax_names(options.get("block_syntax"), ("dollar", "square", "begin"))
+            return ArithmatexConfig(
+                smart_dollar=smart_dollar if isinstance(smart_dollar, bool) else True,
+                inline_dollar="dollar" in inline,
+                inline_round="round" in inline,
+                block_dollar="dollar" in block,
+                block_square="square" in block,
+                block_begin="begin" in block,
+            )
     return None
 
 
@@ -387,6 +456,15 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             # Admonition kinds are case-insensitive in Markdown; normalise both sides.
             admonitions[key.strip().lower()] = value.strip().lower()
 
+        # math (optional) — how pymdownx.arithmatex formulas are rendered
+        raw_math = raw_conf.get("math", "code")
+        if raw_math not in MATH_MODES:
+            raise ConfigError(
+                f"{cfg_name}: 'confluence.math' must be one of "
+                f"{', '.join(MATH_MODES)}, got {raw_math!r}."
+            )
+        math = str(raw_math)
+
         confluence = ConfluenceConfig(
             base_url=base_url.rstrip("/"),
             space_key=space_key,
@@ -407,6 +485,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             exclude_attachments=exclude_attachments,
             children_macro=children_macro,
             admonitions=admonitions,
+            math=math,
         )
 
     # --- extra_css (optional) ---
@@ -427,4 +506,5 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
         nav=nav,
         confluence=confluence,
         extra_styles=extra_styles,
+        arithmatex=_arithmatex_config(raw.get("markdown_extensions")),
     )
