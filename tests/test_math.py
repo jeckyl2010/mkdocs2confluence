@@ -61,13 +61,9 @@ def test_arithmatex_with_options(tmp_path: Path) -> None:
         "  - pymdownx.arithmatex:\n"
         "      generic: true\n"
         "      smart_dollar: false\n"
-        "      inline_syntax: [dollar]\n"
-        "      block_syntax: [square, begin]\n"
     )
     cfg = load_config(_write_mkdocs(tmp_path, extra))
-    assert cfg.arithmatex == ArithmatexConfig(
-        smart_dollar=False, inline_round=False, block_dollar=False
-    )
+    assert cfg.arithmatex == ArithmatexConfig(smart_dollar=False)
 
 
 def test_arithmatex_in_mapping_form(tmp_path: Path) -> None:
@@ -91,6 +87,17 @@ def test_math_defaults_to_code(tmp_path: Path) -> None:
 def test_math_kroki(tmp_path: Path) -> None:
     cfg = load_config(_write_mkdocs(tmp_path, _CONFLUENCE + "  math: kroki\n"))
     assert cfg.confluence is not None and cfg.confluence.math == "kroki"
+
+
+def test_math_kroki_without_kroki_server_raises(tmp_path: Path) -> None:
+    extra = _CONFLUENCE + "  mermaid_render: none\n  math: kroki\n"
+    with pytest.raises(ConfigError, match="needs a Kroki server"):
+        load_config(_write_mkdocs(tmp_path, extra))
+
+
+def test_math_code_with_mermaid_render_none(tmp_path: Path) -> None:
+    cfg = load_config(_write_mkdocs(tmp_path, _CONFLUENCE + "  mermaid_render: none\n"))
+    assert cfg.confluence is not None and cfg.confluence.math == "code"
 
 
 def test_math_invalid_value_raises(tmp_path: Path) -> None:
@@ -277,19 +284,20 @@ def test_compile_page_math_kroki_attaches_svgs(tmp_path: Path) -> None:
     cache.mkdir()
     with (
         patch("mkdocs_to_confluence.transforms.math._CACHE_DIR", cache),
-        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG),
+        patch("mkdocs_to_confluence.transforms._kroki.kroki_post", return_value=_FAKE_SVG) as post,
     ):
         cfg = load_config(
             _write_mkdocs(
                 tmp_path,
                 "markdown_extensions:\n  - pymdownx.arithmatex\n"
                 + _CONFLUENCE
-                + "  mermaid_render: none\n  math: kroki\n",
+                + "  mermaid_render: kroki:https://kroki.example\n  math: kroki\n",
             )
         )
         page = tmp_path / "docs" / "index.md"
         page.write_text("Inline $a^2$.\n", encoding="utf-8")
         node = NavNode(title="Index", docs_path="index.md", source_path=page, level=0)
         result = compile_page(node, cfg, quiet=True)
+    assert post.call_args.args[2] == "https://kroki.example"
     assert len(result.attachments) == 1
     assert f'ri:filename="{result.attachments[0].name}"' in result.xhtml

@@ -1800,6 +1800,16 @@ class TestBackslashEscapes:
         link = first(parse("[x](some\\_file.html)"), LinkNode)
         assert link.href == "some\\_file.html"  # type: ignore[attr-defined]
 
+    def test_escape_next_to_entity(self) -> None:
+        assert _inline("a &amp; b\\*c") == (TextNode(text="a & b*c"),)
+
+    def test_delimiter_inside_code_span_does_not_close(self) -> None:
+        children = _inline("*see `a*b` here*")
+        assert len(children) == 1 and isinstance(children[0], ItalicNode)
+        assert children[0].children == (
+            TextNode(text="see "), CodeInlineNode(code="a*b"), TextNode(text=" here"),
+        )
+
     def test_code_span_is_untouched(self) -> None:
         assert _inline("`a\\*b`") == (CodeInlineNode(code="a\\*b"),)
 
@@ -1859,6 +1869,9 @@ class TestBackslashEscapes:
             ("GB\\*EGO or IE\\*EGO", "GB*EGO or IE*EGO"),
             ("**bold** and \\_x\\_", "bold and _x_"),
             ("keep \\d", "keep \\d"),
+            ("**a *b* c**", "a b c"),
+            ("`a*b` and *c*", "a*b and c"),
+            ("snake_case", "snake_case"),
         ],
     )
     def test_admonition_title(self, title: str, expected: str) -> None:
@@ -1947,10 +1960,6 @@ class TestInlineMath:
         assert len(only(nodes, MathInlineNode)) == 2
         assert not only(nodes, ItalicNode) and not only(nodes, SuperscriptNode)
 
-    def test_disabled_round_syntax_leaves_escaped_parens(self) -> None:
-        dollar_only = ArithmatexConfig(inline_round=False)
-        assert _inline("\\(x\\)", math=dollar_only) == (TextNode(text="(x)"),)
-
     def test_without_arithmatex_dollars_are_text(self) -> None:
         children = _inline("$a$ and \\(b\\)")
         assert not only(children, MathInlineNode)
@@ -1993,10 +2002,6 @@ class TestBlockMath:
     def test_block_in_admonition(self) -> None:
         nodes = parse("!!! note\n    $$\n    x^2\n    $$", math=_MATH)
         assert only(nodes, MathBlock)
-
-    def test_disabled_block_syntax(self) -> None:
-        no_dollar = ArithmatexConfig(block_dollar=False)
-        assert not only(parse("$$\nx\n$$", math=no_dollar), MathBlock)
 
     def test_without_arithmatex_no_block(self) -> None:
         assert not only(parse("$$\nx\n$$"), MathBlock)

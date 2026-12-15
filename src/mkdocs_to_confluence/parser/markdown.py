@@ -52,7 +52,6 @@ import contextlib
 import html
 import re
 import textwrap
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Union
 
@@ -99,11 +98,6 @@ from mkdocs_to_confluence.ir.nodes import (
 )
 from mkdocs_to_confluence.loader.config import ArithmatexConfig
 
-# The math syntax of the parse() / parse_inline() call in progress, read by the
-# tokenizer and the inline scanner.  Only those two set it, and they reset it
-# when they return, so no setting outlives the call that passed it.
-_current_math: ContextVar[ArithmatexConfig | None] = ContextVar("_current_math", default=None)
-
 # ── Public API ────────────────────────────────────────────────────────────────
 
 
@@ -120,12 +114,8 @@ def parse(text: str, *, math: ArithmatexConfig | None = None) -> tuple[IRNode, .
         nested :class:`~ir.Section` trees; everything else becomes a direct
         child of its enclosing section or of the document root.
     """
-    token = _current_math.set(math)
-    try:
-        tokens = _tokenize(text)
-        return _build_tree(tokens)
-    finally:
-        _current_math.reset(token)
+    tokens = _tokenize(text, math=math)
+    return _build_tree(tokens, math=math)
 
 
 def parse_inline(text: str, *, math: ArithmatexConfig | None = None) -> tuple[IRNode, ...]:
@@ -135,11 +125,7 @@ def parse_inline(text: str, *, math: ArithmatexConfig | None = None) -> tuple[IR
     e.g. abbreviation definitions, where links and other inline formatting
     must still be honoured.  *math* is as for :func:`parse`.
     """
-    token = _current_math.set(math)
-    try:
-        return _parse_inline(text)
-    finally:
-        _current_math.reset(token)
+    return _parse_inline(text, math=math)
 
 
 # ── Internal token types ──────────────────────────────────────────────────────
@@ -289,11 +275,7 @@ _ADMONITION_RE = re.compile(
 # Matches a Material for MkDocs content tab opener:  === "Label"
 _TAB_RE = re.compile(r'^===\s+["\'](?P<label>[^"\']*)["\']$')
 
-# Inline Markdown formatting patterns to strip from plain-text title strings.
-_INLINE_MD_RE = re.compile(r'\*\*(.+?)\*\*|__(.+?)__|[*_](.+?)[*_]|`(.+?)`')
-
-
-def _strip_md_inline(text: str) -> str:
+def _strip_md_inline(text: str, math: ArithmatexConfig | None) -> str:
     """Remove inline Markdown formatting markers from a plain-text string.
 
     Used for titles that land in ``ac:parameter`` elements (plain text only).
@@ -301,41 +283,34 @@ def _strip_md_inline(text: str) -> str:
     their content as written, a backslash escape becomes its character, and
     inline math keeps its source; none of them is read for formatting markers.
     """
-    kept: list[str] = []
-
-    def keep(s: str) -> str:
-        kept.append(s)
-        return f"\x02{len(kept) - 1}\x03"
-
-    math = _current_math.get()
-    escapable = _escapable()
     out: list[str] = []
     i = 0
     n = len(text)
     while i < n:
-        if text[i] == "`":
-            end = _code_span_end(text, i)
-            if end is not None:
-                ticks = len(text[i:]) - len(text[i:].lstrip("`"))
-                out.append(keep(text[i + ticks : end - ticks]))
-                i = end
-                continue
-        if math is not None:
-            span = _match_inline_math(text, i, math)
-            if span is not None:
-                out.append(keep(text[i : span[1]]))
-                i = span[1]
-                continue
-        if text[i] == "\\" and i + 1 < n and text[i + 1] in escapable:
-            out.append(keep(text[i + 1]))
-            i += 2
+        end = _skip_protected(text, i, math)
+        if end is not None:
+            if text[i] == "`":
+                ticks = _backtick_run(text, i)
+                out.append(text[i:end] if end == i + ticks else text[i + ticks : end - ticks])
+            elif text[i] == "\\" and end == i + 2:
+                out.append(text[i + 1])
+            else:
+                out.append(text[i:end])
+            i = end
             continue
+        marker = next((m for m in ("**", "__", "*", "_") if text.startswith(m, i)), None)
+        if marker is not None and i + len(marker) < n:
+            start = i + len(marker)
+            first = _skip_protected(text, start, math) or start + 1
+            close = _find_closer(text, marker, first, math)
+            if close != -1:
+                out.append(_strip_md_inline(text[start:close], math))
+                i = close + len(marker)
+                continue
         out.append(text[i])
         i += 1
-    stripped = _INLINE_MD_RE.sub(
-        lambda m: next(g for g in m.groups() if g is not None), "".join(out)
-    )
-    return re.sub(r"\x02(\d+)\x03", lambda m: kept[int(m.group(1))], stripped)
+    return "".join(out)
+
 
 # Matches a horizontal rule (3+ dashes, stars, or underscores alone on a line).
 _HR_RE = re.compile(r'^(?:-{3,}|\*{3,}|_{3,})\s*$')
@@ -459,7 +434,9 @@ def _strip_insignificant_indent(lines: list[str]) -> list[str]:
     return [ln[common:] if ln.strip() else ln for ln in lines]
 
 
-def _tokenize_grid(inner_lines: list[str], *, kind: str) -> _GridCardsToken:
+def _tokenize_grid(
+    inner_lines: list[str], *, kind: str, math: ArithmatexConfig | None
+) -> _GridCardsToken:
     """Convert the inner lines of a Material grid div into a ``_GridCardsToken``.
 
     *kind* is ``"cards"`` for ``<div class="grid cards">`` or ``"grid"`` for a
@@ -486,17 +463,17 @@ def _tokenize_grid(inner_lines: list[str], *, kind: str) -> _GridCardsToken:
     if kind == "cards":
         blocks = _split_card_blocks(inner_lines)
         if blocks is not None:
-            return _GridCardsToken(cards=[_tokenize("\n".join(b)) for b in blocks])
+            return _GridCardsToken(cards=[_tokenize("\n".join(b), math=math) for b in blocks])
     else:
         inner_lines = [ln for ln in inner_lines if not _CARD_ATTR_RE.match(ln)]
 
-    inner_tokens = _tokenize("\n".join(inner_lines))
+    inner_tokens = _tokenize("\n".join(inner_lines), math=math)
 
     # Each top-level token is one item.
     return _GridCardsToken(cards=[[tok] for tok in inner_tokens])
 
 
-def _tokenize(text: str) -> list[_Token]:
+def _tokenize(text: str, *, math: ArithmatexConfig | None) -> list[_Token]:
     """Convert *text* into a flat list of tokens.
 
     The tokenizer has two states: NORMAL and IN_FENCE.
@@ -526,7 +503,7 @@ def _tokenize(text: str) -> list[_Token]:
                 if depth > 0:
                     inner_lines.append(lines[i])
                 i += 1
-            tokens.append(_tokenize_grid(inner_lines, kind=grid_kind))
+            tokens.append(_tokenize_grid(inner_lines, kind=grid_kind, math=math))
             continue
 
         # ── Fenced code block ────────────────────────────────────────────────
@@ -564,7 +541,7 @@ def _tokenize(text: str) -> list[_Token]:
             continue
 
         # ── Block math (pymdownx.arithmatex) ─────────────────────────────────
-        math_block = _match_math_block(lines, i)
+        math_block = _match_math_block(lines, i, math)
         if math_block is not None:
             math_token, i = math_block
             tokens.append(math_token)
@@ -598,7 +575,7 @@ def _tokenize(text: str) -> list[_Token]:
             kind = adm_m.group("kind")
             title = adm_m.group("title")    # None if no quoted title given
             if title is not None:
-                title = _strip_md_inline(title)
+                title = _strip_md_inline(title, math)
             collapsible = marker.startswith("?")
             expanded = marker == "???+"
             i += 1
@@ -617,7 +594,7 @@ def _tokenize(text: str) -> list[_Token]:
             # Drop trailing blank lines so the recursive tokenizer stays clean.
             while body_raw and not body_raw[-1].strip():
                 body_raw.pop()
-            body_tokens = _tokenize(_dedent_body(body_raw))
+            body_tokens = _tokenize(_dedent_body(body_raw), math=math)
             tokens.append(
                 _AdmonitionToken(
                     kind=kind,
@@ -637,7 +614,7 @@ def _tokenize(text: str) -> list[_Token]:
                 tm = _TAB_RE.match(lines[i])
                 if not tm:
                     break
-                label = _strip_md_inline(tm.group("label"))
+                label = _strip_md_inline(tm.group("label"), math)
                 i += 1
                 body_raw_tab: list[str] = []
                 while i < len(lines):
@@ -652,7 +629,7 @@ def _tokenize(text: str) -> list[_Token]:
                         break
                 while body_raw_tab and not body_raw_tab[-1].strip():
                     body_raw_tab.pop()
-                tabs.append(_TabData(label=label, body_tokens=_tokenize(_dedent_body(body_raw_tab))))
+                tabs.append(_TabData(label=label, body_tokens=_tokenize(_dedent_body(body_raw_tab), math=math)))
             if tabs:
                 tokens.append(_ContentTabsToken(tabs=tabs))
             continue
@@ -670,7 +647,7 @@ def _tokenize(text: str) -> list[_Token]:
                 stripped = lines[i][2:] if lines[i].startswith("> ") else ""
                 bq_lines.append(stripped)
                 i += 1
-            body_tokens_bq = _tokenize("\n".join(bq_lines))
+            body_tokens_bq = _tokenize("\n".join(bq_lines), math=math)
             tokens.append(_BlockQuoteToken(body_tokens=body_tokens_bq))
             continue
 
@@ -719,7 +696,7 @@ def _tokenize(text: str) -> list[_Token]:
                 _sub: list[_Token] = []
                 if sub_lines:
                     _ind = min(len(ln) - len(ln.lstrip()) for ln in sub_lines if ln.strip())
-                    _sub = _tokenize("\n".join(ln[_ind:] for ln in sub_lines))
+                    _sub = _tokenize("\n".join(ln[_ind:] for ln in sub_lines), math=math)
                 list_items.append(_ListItemData(text=item_text, task=task, sub_tokens=_sub))
             tokens.append(_BulletListToken(items=list_items))
             continue
@@ -765,7 +742,7 @@ def _tokenize(text: str) -> list[_Token]:
                 _sub_ord: list[_Token] = []
                 if sub_lines_ord:
                     _ind_ord = min(len(ln) - len(ln.lstrip()) for ln in sub_lines_ord if ln.strip())
-                    _sub_ord = _tokenize("\n".join(ln[_ind_ord:] for ln in sub_lines_ord))
+                    _sub_ord = _tokenize("\n".join(ln[_ind_ord:] for ln in sub_lines_ord), math=math)
                 ord_items.append(_ListItemData(text=item_text, sub_tokens=_sub_ord))
             tokens.append(_OrderedListToken(start=start, items=ord_items))
             continue
@@ -944,28 +921,18 @@ def _split_table_row(line: str) -> list[str]:
     cells: list[str] = []
     current: list[str] = []
     i = 0
-    n = len(s)
-    while i < n:
-        ch = s[i]
-        if ch == "\\" and i + 1 < n:
-            current.append(s[i : i + 2])
-            i += 2
+    while i < len(s):
+        # Math is not protected here: as in MkDocs, a pipe in table-cell math splits.
+        end = _skip_protected(s, i, None)
+        if end is not None:
+            current.append(s[i:end])
+            i = end
             continue
-        if ch == "`":
-            end = _code_span_end(s, i)
-            if end is not None:
-                current.append(s[i:end])
-                i = end
-                continue
-            ticks = len(s[i:]) - len(s[i:].lstrip("`"))
-            current.append(s[i : i + ticks])
-            i += ticks
-            continue
-        if ch == "|":
+        if s[i] == "|":
             cells.append("".join(current).strip())
             current = []
         else:
-            current.append(ch)
+            current.append(s[i])
         i += 1
     cells.append("".join(current).strip())
     return cells
@@ -1049,15 +1016,18 @@ _ESCAPABLE: frozenset[str] = frozenset("\\`*_{}[]()>#+-.!|~^")
 _ESCAPABLE_WITH_MATH: frozenset[str] = _ESCAPABLE | {"$"}
 
 
-def _escapable() -> frozenset[str]:
-    return _ESCAPABLE_WITH_MATH if _current_math.get() is not None else _ESCAPABLE
+def _escapable(math: ArithmatexConfig | None) -> frozenset[str]:
+    return _ESCAPABLE_WITH_MATH if math is not None else _ESCAPABLE
+
+
+def _backtick_run(text: str, i: int) -> int:
+    """Return the length of the run of backticks starting at *text[i]*."""
+    return len(text) - i - len(text[i:].lstrip("`"))
 
 
 def _code_span_end(text: str, i: int) -> int | None:
     """Return the index just past the code span opening at *text[i]*, or ``None``."""
-    j = i
-    while j < len(text) and text[j] == "`":
-        j += 1
+    j = i + _backtick_run(text, i)
     close_idx = text.find(text[i:j], j)
     return None if close_idx == -1 else close_idx + (j - i)
 
@@ -1091,7 +1061,7 @@ def _match_inline_math(text: str, i: int, math: ArithmatexConfig) -> tuple[str, 
     With smart dollars a ``$`` must hug its content on both sides, so
     ``$5 and $10`` is not math.
     """
-    if math.inline_dollar and text[i] == "$":
+    if text[i] == "$":
         start = i + 1
         if math.smart_dollar and start < len(text) and text[start].isspace():
             return None
@@ -1103,7 +1073,7 @@ def _match_inline_math(text: str, i: int, math: ArithmatexConfig) -> tuple[str, 
         ):
             return text[start:stop], stop + 1
         return None
-    if math.inline_round and text.startswith("\\(", i):
+    if text.startswith("\\(", i):
         start = i + 2
         stop = _math_content_end(text, start, ")")
         if stop > start and text.startswith("\\)", stop):
@@ -1119,27 +1089,22 @@ _TEX_BLOCK = r"(?P<math2>\\begin\{(?P<env>[a-z]+\*?)\}(?:\\.|[^\\])+?\\end\{(?P=
 _BRACKET_BLOCK = r"\\\[(?P<math3>(?:\\[^\]]|[^\\])+?)\\\]"
 
 
-def _match_math_block(lines: list[str], i: int) -> tuple[_MathBlockToken, int] | None:
+_MATH_BLOCK_RE = re.compile(
+    r"(?s)^(?:%s)[ ]*$" % "|".join((_DOLLAR_BLOCK, _BRACKET_BLOCK, _TEX_BLOCK))
+)
+
+
+def _match_math_block(
+    lines: list[str], i: int, math: ArithmatexConfig | None
+) -> tuple[_MathBlockToken, int] | None:
     """Return the block math token starting at *lines[i]* and the next line index."""
-    math = _current_math.get()
-    if math is None:
-        return None
-    alternatives = [
-        pattern
-        for enabled, pattern in (
-            (math.block_dollar, _DOLLAR_BLOCK),
-            (math.block_square, _BRACKET_BLOCK),
-            (math.block_begin, _TEX_BLOCK),
-        )
-        if enabled
-    ]
-    if not alternatives or not lines[i].startswith(("$$", "\\[", "\\begin{")):
+    if math is None or not lines[i].startswith(("$$", "\\[", "\\begin{")):
         return None
     end = i
     while end < len(lines) and lines[end].strip():
         end += 1
     raw = "\n".join(lines[i:end])
-    m = re.match(r"(?s)^(?:%s)[ ]*$" % "|".join(alternatives), raw)
+    m = _MATH_BLOCK_RE.match(raw)
     if m is None:
         return None
     groups = m.groupdict()
@@ -1147,23 +1112,38 @@ def _match_math_block(lines: list[str], i: int) -> tuple[_MathBlockToken, int] |
     return _MathBlockToken(source=source, raw=raw.rstrip()), end
 
 
-def _find_closer(text: str, delim: str, start: int) -> int:
+def _skip_protected(text: str, i: int, math: ArithmatexConfig | None) -> int | None:
+    """Return the end of the protected construct opening at *text[i]*, or ``None``.
+
+    Protected constructs are read as written, never for other syntax: a code
+    span, inline math (when *math* is set) and a backslash escape.  A backtick
+    run that closes no code span is protected too: it is literal text, and none
+    of its backticks can open a span.  Math is matched before escapes, as
+    pymdownx.arithmatex runs ahead of Python-Markdown's escape pattern.
+    """
+    if text[i] == "`":
+        end = _code_span_end(text, i)
+        return end if end is not None else i + _backtick_run(text, i)
+    if math is not None:
+        span = _match_inline_math(text, i, math)
+        if span is not None:
+            return span[1]
+    if text[i] == "\\" and i + 1 < len(text) and text[i + 1] in _escapable(math):
+        return i + 2
+    return None
+
+
+def _find_closer(text: str, delim: str, start: int, math: ArithmatexConfig | None) -> int:
     """Return the index of the first *delim* at or after *start*, or -1.
 
-    A backslash-escaped delimiter and one inside inline math do not count.
+    A delimiter inside a protected construct (see :func:`_skip_protected`) does
+    not count.
     """
-    math = _current_math.get()
-    escapable = _escapable()
     k = start
-    n = len(text)
-    while k < n:
-        if math is not None:
-            span = _match_inline_math(text, k, math)
-            if span is not None:
-                k = span[1]
-                continue
-        if text[k] == "\\" and k + 1 < n and text[k + 1] in escapable:
-            k += 2
+    while k < len(text):
+        end = _skip_protected(text, k, math)
+        if end is not None:
+            k = end
             continue
         if text.startswith(delim, k):
             return k
@@ -1174,53 +1154,53 @@ def _find_closer(text: str, delim: str, start: int) -> int:
 # ── Inline parser ─────────────────────────────────────────────────────────────
 
 
-def _parse_inline(text: str, fn_map: dict[str, int] | None = None) -> tuple[IRNode, ...]:
+def _parse_inline(
+    text: str, fn_map: dict[str, int] | None = None, *, math: ArithmatexConfig | None
+) -> tuple[IRNode, ...]:
     """Parse inline markdown into a tuple of IR inline nodes.
 
     Handles: backtick code spans, images, links, bold (``**``/``__``),
     strikethrough (``~~``), italic (``*``/``_``), footnote refs, and plain text.
     """
-    return tuple(_scan_inline(text, fn_map or {}))
+    return tuple(_scan_inline(text, fn_map or {}, math))
 
 
-def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode]:
-    _fn = fn_map or {}
-    math = _current_math.get()
-    escapable = _escapable()
+def _scan_inline(
+    text: str, fn_map: dict[str, int], math: ArithmatexConfig | None
+) -> list[IRNode]:
+    _fn = fn_map
     nodes: list[IRNode] = []
     buf = ""
-    # Text already decoded, ahead of buf: an escaped character lands here so that
-    # html.unescape never reads it as part of an entity.
-    decoded = ""
     i = 0
     n = len(text)
 
     def flush() -> None:
-        nonlocal buf, decoded
-        out = decoded + html.unescape(buf)
-        if out:
-            nodes.append(TextNode(text=out))
-        buf = ""
-        decoded = ""
+        nonlocal buf
+        if buf:
+            nodes.append(TextNode(text=html.unescape(buf)))
+            buf = ""
 
     while i < n:
-        # Inline math comes before escapes and every other rule, as in
-        # Python-Markdown where arithmatex runs ahead of them; only code spans
-        # (handled positionally, as they open first) take precedence.
-        if math is not None and text[i] in "$\\":
-            span = _match_inline_math(text, i, math)
-            if span is not None:
+        # Code spans, inline math and backslash escapes come before every other
+        # rule, as in Python-Markdown where they bind first.
+        end = _skip_protected(text, i, math)
+        if end is not None:
+            if text[i] == "`":
+                ticks = _backtick_run(text, i)
+                if end == i + ticks:  # a run that closes no span is literal
+                    buf += text[i:end]
+                else:
+                    flush()
+                    nodes.append(CodeInlineNode(code=text[i + ticks : end - ticks].strip()))
+            elif text[i] == "\\" and end == i + 2:
+                # Escaped character: literal, and as an entity html.unescape in
+                # flush() decodes it without reading it as part of another entity.
+                buf += f"&#{ord(text[i + 1])};"
+            else:
                 flush()
-                tex, end = span
-                nodes.append(MathInlineNode(source=tex, raw=text[i:end]))
-                i = end
-                continue
-
-        # Backslash escape: the character is literal and opens no syntax.
-        if text[i] == "\\" and i + 1 < n and text[i + 1] in escapable:
-            decoded += html.unescape(buf) + text[i + 1]
-            buf = ""
-            i += 2
+                fence = 1 if text[i] == "$" else 2  # "$" or "\\(" and its closer
+                nodes.append(MathInlineNode(source=text[i + fence : end - fence], raw=text[i:end]))
+            i = end
             continue
 
         # Keyboard keys: ++ctrl+alt+del++ (pymdownx.keys)
@@ -1235,22 +1215,6 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
                     nodes.append(InlineHtmlNode(tag="kbd", children=(TextNode(text=_normalize_key(key)),)))
                 i = m.end()
                 continue
-
-        # Inline code: backtick span (supports multi-backtick like `` ` ``)
-        if text[i] == "`":
-            j = i
-            while j < n and text[j] == "`":
-                j += 1
-            tick = text[i:j]
-            close_idx = text.find(tick, j)
-            if close_idx != -1:
-                flush()
-                nodes.append(CodeInlineNode(code=text[j:close_idx].strip()))
-                i = close_idx + len(tick)
-            else:
-                buf += tick
-                i = j
-            continue
 
         # Image: ![alt](src) or ![alt](src "title")
         # Optionally followed by a Python-Markdown attribute block { ... }
@@ -1306,7 +1270,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
             m = re.match(r"\[((?:\\.|[^\]\\])*)\]\(([^)]*)\)", text[i:])
             if m:
                 flush()
-                inner = _scan_inline(m.group(1), _fn)
+                inner = _scan_inline(m.group(1), _fn, math)
                 nodes.append(LinkNode(href=m.group(2), children=tuple(inner)))
                 i += len(m.group(0))
                 continue
@@ -1314,60 +1278,60 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
         # Bold: **text** or __text__
         if text[i : i + 2] in ("**", "__"):
             delim = text[i : i + 2]
-            close_idx = _find_closer(text, delim, i + 2)
+            close_idx = _find_closer(text, delim, i + 2, math)
             if close_idx != -1:
                 flush()
-                inner = _scan_inline(text[i + 2 : close_idx], _fn)
+                inner = _scan_inline(text[i + 2 : close_idx], _fn, math)
                 nodes.append(BoldNode(children=tuple(inner)))
                 i = close_idx + 2
                 continue
 
         # Strikethrough: ~~text~~
         if text[i : i + 2] == "~~":
-            close_idx = _find_closer(text, "~~", i + 2)
+            close_idx = _find_closer(text, "~~", i + 2, math)
             if close_idx != -1:
                 flush()
-                inner = _scan_inline(text[i + 2 : close_idx], _fn)
+                inner = _scan_inline(text[i + 2 : close_idx], _fn, math)
                 nodes.append(StrikethroughNode(children=tuple(inner)))
                 i = close_idx + 2
                 continue
 
         # Subscript: ~text~ (single tilde, checked after ~~ strikethrough)
         if text[i] == "~" and (i + 1 >= len(text) or text[i + 1] != "~"):
-            close_idx = _find_closer(text, "~", i + 1)
+            close_idx = _find_closer(text, "~", i + 1, math)
             if close_idx != -1 and close_idx > i + 1:
                 flush()
-                inner = _scan_inline(text[i + 1 : close_idx], _fn)
+                inner = _scan_inline(text[i + 1 : close_idx], _fn, math)
                 nodes.append(SubscriptNode(children=tuple(inner)))
                 i = close_idx + 1
                 continue
 
         # Insert (underline): ^^text^^  — checked before single ^
         if text[i : i + 2] == "^^":
-            close_idx = _find_closer(text, "^^", i + 2)
+            close_idx = _find_closer(text, "^^", i + 2, math)
             if close_idx != -1:
                 flush()
-                inner = _scan_inline(text[i + 2 : close_idx], _fn)
+                inner = _scan_inline(text[i + 2 : close_idx], _fn, math)
                 nodes.append(InsertNode(children=tuple(inner)))
                 i = close_idx + 2
                 continue
 
         # Superscript: ^text^
         if text[i] == "^":
-            close_idx = _find_closer(text, "^", i + 1)
+            close_idx = _find_closer(text, "^", i + 1, math)
             if close_idx != -1 and close_idx > i + 1:
                 flush()
-                inner = _scan_inline(text[i + 1 : close_idx], _fn)
+                inner = _scan_inline(text[i + 1 : close_idx], _fn, math)
                 nodes.append(SuperscriptNode(children=tuple(inner)))
                 i = close_idx + 1
                 continue
 
         # Italic: *text* — only for *, not _ (avoids false positives in code)
         if text[i] == "*":
-            close_idx = _find_closer(text, "*", i + 1)
+            close_idx = _find_closer(text, "*", i + 1, math)
             if close_idx != -1 and close_idx > i + 1:
                 flush()
-                inner = _scan_inline(text[i + 1 : close_idx], _fn)
+                inner = _scan_inline(text[i + 1 : close_idx], _fn, math)
                 nodes.append(ItalicNode(children=tuple(inner)))
                 i = close_idx + 1
                 continue
@@ -1392,7 +1356,7 @@ def _scan_inline(text: str, fn_map: dict[str, int] | None = None) -> list[IRNode
                 close_idx = text.lower().find(close, i + len(tag_m.group(0)))
                 if close_idx != -1:
                     flush()
-                    inner = _scan_inline(text[i + len(tag_m.group(0)) : close_idx], _fn)
+                    inner = _scan_inline(text[i + len(tag_m.group(0)) : close_idx], _fn, math)
                     nodes.append(InlineHtmlNode(tag=tag, children=tuple(inner)))
                     i = close_idx + len(close)
                     continue
@@ -1446,15 +1410,17 @@ class _OpenSection:
     children: list[IRNode] = field(default_factory=list)
 
 
-def _build_sub_list_nodes(tokens: list[_Token], fn_map: dict[str, int] | None) -> tuple[IRNode, ...]:
+def _build_sub_list_nodes(
+    tokens: list[_Token], fn_map: dict[str, int] | None, math: ArithmatexConfig | None
+) -> tuple[IRNode, ...]:
     """Recursively convert sub-list tokens (from indented continuation) to IR nodes."""
     nodes: list[IRNode] = []
     for token in tokens:
         if isinstance(token, _BulletListToken):
             items = tuple(
                 ListItem(
-                    children=_parse_inline(item.text, fn_map=fn_map)
-                    + _build_sub_list_nodes(item.sub_tokens, fn_map),
+                    children=_parse_inline(item.text, fn_map=fn_map, math=math)
+                    + _build_sub_list_nodes(item.sub_tokens, fn_map, math),
                     task=item.task,
                 )
                 for item in token.items
@@ -1463,8 +1429,8 @@ def _build_sub_list_nodes(tokens: list[_Token], fn_map: dict[str, int] | None) -
         elif isinstance(token, _OrderedListToken):
             items = tuple(
                 ListItem(
-                    children=_parse_inline(item.text, fn_map=fn_map)
-                    + _build_sub_list_nodes(item.sub_tokens, fn_map),
+                    children=_parse_inline(item.text, fn_map=fn_map, math=math)
+                    + _build_sub_list_nodes(item.sub_tokens, fn_map, math),
                 )
                 for item in token.items
             )
@@ -1475,6 +1441,8 @@ def _build_sub_list_nodes(tokens: list[_Token], fn_map: dict[str, int] | None) -
 def _build_tree(
     tokens: list[_Token],
     fn_map: dict[str, int] | None = None,
+    *,
+    math: ArithmatexConfig | None,
 ) -> tuple[IRNode, ...]:
     """Convert a flat token list into a nested IR node tree.
 
@@ -1496,7 +1464,7 @@ def _build_tree(
 
     for token in tokens:
         if isinstance(token, _HeadingToken):
-            _close_from_level(token.level, stack, root)
+            _close_from_level(token.level, stack, root, math)
             stack.append(
                 _OpenSection(
                     level=token.level,
@@ -1506,7 +1474,7 @@ def _build_tree(
             )
 
         elif isinstance(token, _ParagraphToken):
-            node = _paragraph_node(token, fn_map=_fn)
+            node = _paragraph_node(token, fn_map=_fn, math=math)
             _append_content(node, stack, root)
 
         elif isinstance(token, _CodeToken):
@@ -1530,7 +1498,7 @@ def _build_tree(
                 )
 
         elif isinstance(token, _AdmonitionToken):
-            body_nodes = _build_tree(token.body_tokens, fn_map=_fn)
+            body_nodes = _build_tree(token.body_tokens, fn_map=_fn, math=math)
             _append_content(
                 Admonition(
                     kind=token.kind,
@@ -1547,14 +1515,14 @@ def _build_tree(
             _append_content(HorizontalRule(), stack, root)
 
         elif isinstance(token, _BlockQuoteToken):
-            body_nodes_bq = _build_tree(token.body_tokens, fn_map=_fn)
+            body_nodes_bq = _build_tree(token.body_tokens, fn_map=_fn, math=math)
             _append_content(BlockQuote(children=body_nodes_bq), stack, root)
 
         elif isinstance(token, _BulletListToken):
             items = tuple(
                 ListItem(
-                    children=_parse_inline(item.text, fn_map=_fn)
-                    + _build_sub_list_nodes(item.sub_tokens, _fn),
+                    children=_parse_inline(item.text, fn_map=_fn, math=math)
+                    + _build_sub_list_nodes(item.sub_tokens, _fn, math),
                     task=item.task,
                 )
                 for item in token.items
@@ -1564,8 +1532,8 @@ def _build_tree(
         elif isinstance(token, _OrderedListToken):
             items = tuple(
                 ListItem(
-                    children=_parse_inline(item.text, fn_map=_fn)
-                    + _build_sub_list_nodes(item.sub_tokens, _fn),
+                    children=_parse_inline(item.text, fn_map=_fn, math=math)
+                    + _build_sub_list_nodes(item.sub_tokens, _fn, math),
                 )
                 for item in token.items
             )
@@ -1581,7 +1549,7 @@ def _build_tree(
                 # inside a single loop iteration, so aligns cannot be rebound under it.
                 align = aligns[col] if col < len(aligns) else None  # noqa: B023
                 return TableCell(
-                    children=_parse_inline(text, fn_map=_fn),
+                    children=_parse_inline(text, fn_map=_fn, math=math),
                     align=align,
                     is_header=is_header,
                 )
@@ -1602,7 +1570,7 @@ def _build_tree(
 
         elif isinstance(token, _ContentTabsToken):
             tab_nodes = tuple(
-                Tab(label=t.label, children=_build_tree(t.body_tokens, fn_map=_fn))
+                Tab(label=t.label, children=_build_tree(t.body_tokens, fn_map=_fn, math=math))
                 for t in token.tabs
             )
             _append_content(ContentTabs(tabs=tab_nodes), stack, root)
@@ -1610,9 +1578,9 @@ def _build_tree(
         elif isinstance(token, _DefListToken):
             dl_items = tuple(
                 DefinitionItem(
-                    term=_parse_inline(item.term, fn_map=_fn),
+                    term=_parse_inline(item.term, fn_map=_fn, math=math),
                     definitions=tuple(
-                        _parse_inline(d, fn_map=_fn) for d in item.definitions
+                        _parse_inline(d, fn_map=_fn, math=math) for d in item.definitions
                     ),
                 )
                 for item in token.items
@@ -1624,13 +1592,13 @@ def _build_tree(
 
         elif isinstance(token, _GridCardsToken):
             card_ir = tuple(
-                _build_tree(card_tokens, fn_map=_fn)
+                _build_tree(card_tokens, fn_map=_fn, math=math)
                 for card_tokens in token.cards
             )
             _append_content(GridCards(items=card_ir), stack, root)
 
     # Close all remaining open sections.
-    _close_from_level(0, stack, root)
+    _close_from_level(0, stack, root, math)
 
     # Append footnote block at the document root (top-level call only).
     if fn_defs:
@@ -1638,7 +1606,7 @@ def _build_tree(
             FootnoteDef(
                 label=t.label,
                 number=_fn[t.label],
-                children=_parse_inline(t.content, fn_map=_fn),
+                children=_parse_inline(t.content, fn_map=_fn, math=math),
             )
             for t in fn_defs
         )
@@ -1648,7 +1616,7 @@ def _build_tree(
 
 
 def _close_from_level(
-    level: int, stack: list[_OpenSection], root: list[IRNode]
+    level: int, stack: list[_OpenSection], root: list[IRNode], math: ArithmatexConfig | None
 ) -> None:
     """Close (and emit) every open section with ``section.level >= level``."""
     while stack and stack[-1].level >= level:
@@ -1656,7 +1624,7 @@ def _close_from_level(
         section = Section(
             level=closed.level,
             anchor=_make_anchor(closed.title_text),
-            title=_parse_inline(closed.title_text),
+            title=_parse_inline(closed.title_text, math=math),
             children=tuple(closed.children),
             explicit_anchor=closed.explicit_anchor,
         )
@@ -1673,7 +1641,9 @@ def _append_content(
         root.append(node)
 
 
-def _paragraph_node(token: _ParagraphToken, fn_map: dict[str, int] | None = None) -> Paragraph:
+def _paragraph_node(
+    token: _ParagraphToken, fn_map: dict[str, int] | None = None, *, math: ArithmatexConfig | None
+) -> Paragraph:
     """Convert a paragraph token into a :class:`~ir.Paragraph` node."""
     # Trailing backslash on a line is a hard line break (CommonMark / pymdownx.escapeall).
     # Preserve it as <br> so the inline parser can detect it.  Only an odd run
@@ -1686,7 +1656,7 @@ def _paragraph_node(token: _ParagraphToken, fn_map: dict[str, int] | None = None
         else:
             parts.append(stripped)
     text = " ".join(parts)
-    return Paragraph(children=_parse_inline(text, fn_map=fn_map))
+    return Paragraph(children=_parse_inline(text, fn_map=fn_map, math=math))
 
 
 # ── Anchor generation ─────────────────────────────────────────────────────────

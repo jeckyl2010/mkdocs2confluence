@@ -29,18 +29,13 @@ MATH_MODES: tuple[str, ...] = ("code", "kroki")
 
 @dataclass(frozen=True)
 class ArithmatexConfig:
-    """The math syntax enabled by ``pymdownx.arithmatex`` in ``markdown_extensions``.
+    """``pymdownx.arithmatex`` is enabled in ``markdown_extensions``.
 
-    Mirrors the extension's own options and defaults, so the parser recognises
-    exactly the delimiters MkDocs would.
+    The parser recognises the extension's default delimiters; only
+    ``smart_dollar`` is read from its options.
     """
 
     smart_dollar: bool = True  # ``$`` must hug its content: "$5 and $10" is not math
-    inline_dollar: bool = True  # $...$
-    inline_round: bool = True  # \(...\)
-    block_dollar: bool = True  # $$...$$
-    block_square: bool = True  # \[...\]
-    block_begin: bool = True  # \begin{env}...\end{env}
 
 
 @dataclass(frozen=True)
@@ -175,19 +170,12 @@ def _default_edit_uri(repo_url: str | None) -> str | None:
 _ARITHMATEX = "pymdownx.arithmatex"
 
 
-def _syntax_names(value: object, default: tuple[str, ...]) -> frozenset[str]:
-    """Return the syntax names in an arithmatex ``*_syntax`` option, or *default*."""
-    if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        return frozenset(value)
-    return frozenset(default)
-
-
 def _arithmatex_config(raw_extensions: object) -> ArithmatexConfig | None:
     """Return the arithmatex settings from a raw ``markdown_extensions`` value.
 
     MkDocs accepts the value as a list of names or single-key mappings, or as one
-    mapping of name to options.  Option values of the wrong type fall back to the
-    extension's defaults, the same values arithmatex itself starts from.
+    mapping of name to options.  A ``smart_dollar`` that is not a bool falls back
+    to the extension's default.
     """
     entries: list[object]
     if isinstance(raw_extensions, dict):
@@ -205,16 +193,7 @@ def _arithmatex_config(raw_extensions: object) -> ArithmatexConfig | None:
             if not isinstance(options, dict):
                 return ArithmatexConfig()
             smart_dollar = options.get("smart_dollar", True)
-            inline = _syntax_names(options.get("inline_syntax"), ("dollar", "round"))
-            block = _syntax_names(options.get("block_syntax"), ("dollar", "square", "begin"))
-            return ArithmatexConfig(
-                smart_dollar=smart_dollar if isinstance(smart_dollar, bool) else True,
-                inline_dollar="dollar" in inline,
-                inline_round="round" in inline,
-                block_dollar="dollar" in block,
-                block_square="square" in block,
-                block_begin="begin" in block,
-            )
+            return ArithmatexConfig(smart_dollar=smart_dollar if isinstance(smart_dollar, bool) else True)
     return None
 
 
@@ -464,6 +443,14 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
                 f"{', '.join(MATH_MODES)}, got {raw_math!r}."
             )
         math = str(raw_math)
+        mermaid_render = str(raw_conf.get("mermaid_render", "kroki"))
+        # Formulas go to the Kroki server mermaid_render names; "none" names none.
+        if math == "kroki" and mermaid_render == "none":
+            raise ConfigError(
+                f"{cfg_name}: 'confluence.math: kroki' needs a Kroki server, but "
+                "'mermaid_render' is 'none'. Set 'mermaid_render: kroki:<url>' for your "
+                "own server, or 'mermaid_render: kroki' for the public kroki.io."
+            )
 
         confluence = ConfluenceConfig(
             base_url=base_url.rstrip("/"),
@@ -473,7 +460,7 @@ def load_config(mkdocs_yml: Path) -> MkDocsConfig:
             parent_page_id=parent_page_id,
             full_width=bool(raw_conf.get("full_width", True)),
             nav_file=str(raw_conf.get("nav_file", ".pages")),
-            mermaid_render=str(raw_conf.get("mermaid_render", "kroki")),
+            mermaid_render=mermaid_render,
             github_repo=str(raw_conf["github_repo"]) if raw_conf.get("github_repo") else None,
             github_token=(str(raw_conf["github_token"]) if raw_conf.get("github_token")
                           else os.environ.get("GITHUB_TOKEN") or None),

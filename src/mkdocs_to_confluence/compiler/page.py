@@ -110,7 +110,8 @@ def compile_page(
         attachments = attachments + mermaid_attachments
         ir_nodes, plantuml_attachments = render_plantuml_diagrams(ir_nodes, kroki_url, quiet=quiet)
         attachments = attachments + plantuml_attachments
-    # math: kroki is its own opt-in, so it renders even when mermaid_render is none.
+    # The loader rejects math: kroki with mermaid_render: none, so kroki_url is the
+    # server the user chose for diagrams.
     ir_nodes, math_attachments = render_math(
         ir_nodes,
         mode=config.confluence.math if config.confluence else "code",

@@ -73,7 +73,8 @@ longer turns into a superscript, `*` and `_` inside a formula are not emphasis, 
   dollar.
 - Block: a paragraph that is entirely `$$...$$`, `\[...\]` or
   `\begin{env}...\end{env}`.
-- `smart_dollar`, `inline_syntax` and `block_syntax` are honoured.
+- Arithmatex's default delimiters are always recognised; of its options only
+  `smart_dollar` is read.
 - Math inside code spans and code blocks stays code.
 
 Confluence Cloud cannot render TeX, so `confluence.math` picks the degradation:
@@ -96,7 +97,8 @@ With `code`, a warning per page counts the formulas shown as source. With
 its alt text. A formula that does not compile falls back to the `code` rendering
 with a warning naming it. **Formulas are sent to the Kroki server**, as Mermaid and
 PlantUML diagrams are: the URL from `mermaid_render: kroki:<url>`, otherwise
-`https://kroki.io`.
+`https://kroki.io`. `math: kroki` with `mermaid_render: none` is a configuration
+error, since it names no Kroki server.
 
 ## Image captions
 
@@ -262,5 +264,5 @@ MkDocs abbreviation definitions (`*[ABBR]: Full term`) are rendered as inline su
 | **Code language aliases** | Short aliases (`py`, `js`, `yml`, `ts`, `sh`) are passed through as-is; Confluence requires full language names for syntax highlighting. |
 | **Unrecognised blocks** | Preserved as a visible `warning` macro — no content is silently lost. |
 | **Inline math images** (`math: kroki`) | An inline formula is an image sitting on the text baseline, so formulas with descenders or fractions sit slightly high. Numbered environments (`align`, `equation`) show LaTeX's equation numbers. |
-| **Pipes in table-cell math** | As in MkDocs, a `\|` splits a table cell even inside `$...$`; write `\vert` (or `\mid`) instead. |
+| **Pipes in table-cell math** | As in MkDocs, a `\|` splits a table cell even inside `$...$`; write `\vert` (or `\mid`) instead. A `|` inside a code span does not split, as in Python-Markdown. |
 | **Links in admonition titles** | Confluence macro titles are plain text and cannot hold links. A Markdown link in an admonition title is reduced to its link text and a transpiler warning is emitted — move the link into the admonition body to keep it clickable. |

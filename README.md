@@ -145,7 +145,7 @@ confluence:
 
 `children_macro` (bool, default `true`) controls the native Children Display macro appended to section index pages (a nav section with an `index.md`). Set it to `false` to publish those pages without the auto-generated child page list; the change takes effect on the next publish.
 
-`math` (`code` or `kroki`, default `code`) applies when `markdown_extensions` enables `pymdownx.arithmatex`. mk2conf then recognises the same math delimiters MkDocs does (`$...$`, `\(...\)`, `$$...$$`, `\[...\]`, `\begin{env}...\end{env}`, honouring `smart_dollar`, `inline_syntax` and `block_syntax`) and keeps formulas intact. With `code`, Confluence shows each formula as written — inline math as inline code, block math as a code block — and a warning per page counts them. With `kroki`, each formula is rendered to an SVG attachment through Kroki's TikZ (LaTeX) endpoint, with `amsmath` and `amssymb` loaded; a formula Kroki cannot compile falls back to `code` with a warning naming it. Like Mermaid and PlantUML diagrams, **formulas are sent to the Kroki server** — the URL from `mermaid_render: kroki:<url>`, otherwise the public `https://kroki.io` (even when `mermaid_render` is `none`, since `math: kroki` is its own opt-in).
+`math` (`code` or `kroki`, default `code`) applies when `markdown_extensions` enables `pymdownx.arithmatex`: `code` shows each formula as written, `kroki` renders it to an SVG through the Kroki server set by `mermaid_render` (so not with `mermaid_render: none`). See [Math](docs/features.md#math).
 
 The `confluence:` block is also accepted under `extra:` for MkDocs strict-mode compatibility. The API token is read from `token:` in `mkdocs.yml`, then `CONFLUENCE_API_TOKEN`, then `MK2CONF_TOKEN`.
 
