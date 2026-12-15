@@ -8,8 +8,14 @@ behind the optional ``title_prefix``.
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterator
+
 from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.preprocess.icons import strip_icon_shortcodes
+
+# Confluence Cloud rejects page titles longer than this.
+TITLE_MAX_LENGTH = 255
 
 
 def published_title(nav_title: str, prefix: str = "") -> str:
@@ -29,6 +35,22 @@ def find_section_index(node: NavNode) -> NavNode | None:
     return None
 
 
+def _published_nodes(nav_nodes: list[NavNode], prefix: str) -> Iterator[tuple[NavNode, str]]:
+    """Yield ``(node, published title)`` for every page and folder in the nav.
+
+    A section with an ``index.md`` is published as that page under the
+    section's title, so it yields the index page; a section without one is
+    published as a folder and yields the section itself.
+    """
+    for node in nav_nodes:
+        if node.is_section:
+            index_child = find_section_index(node)
+            yield index_child or node, published_title(node.title, prefix)
+            yield from _published_nodes([c for c in node.children if c is not index_child], prefix)
+        else:
+            yield node, published_title(node.title, prefix)
+
+
 def build_link_map(nav_nodes: list[NavNode], prefix: str = "") -> dict[str, str]:
     """Return a ``{docs_path: published title}`` mapping for every page in the nav.
 
@@ -38,15 +60,34 @@ def build_link_map(nav_nodes: list[NavNode], prefix: str = "") -> dict[str, str]
     the section's title, so links to it resolve to that title rather than the
     index page's own nav title.
     """
-    link_map: dict[str, str] = {}
-    for node in nav_nodes:
-        if node.is_section:
-            index_child = find_section_index(node)
-            if index_child is not None and index_child.docs_path is not None:
-                link_map[index_child.docs_path] = published_title(node.title, prefix)
-            rest = [c for c in node.children if c is not index_child]
-            link_map.update(build_link_map(rest, prefix))
-        elif node.docs_path is not None:
-            link_map[node.docs_path] = published_title(node.title, prefix)
-    return link_map
+    return {
+        node.docs_path: title
+        for node, title in _published_nodes(nav_nodes, prefix)
+        if node.docs_path is not None
+    }
 
+
+def title_warnings(nav_nodes: list[NavNode], prefix: str = "") -> list[str]:
+    """Return warnings about published titles that Confluence cannot hold apart.
+
+    Two pages with the same final title resolve to the same Confluence page,
+    so one overwrites the other; titles over :data:`TITLE_MAX_LENGTH` are
+    rejected by Confluence.
+    """
+    by_title: dict[str, list[str]] = defaultdict(list)
+    warnings: list[str] = []
+    for node, title in _published_nodes(nav_nodes, prefix):
+        origin = f"section '{node.title}'" if node.is_section else str(node.docs_path)
+        by_title[title].append(origin)
+        if len(title) > TITLE_MAX_LENGTH:
+            warnings.append(
+                f"title of {origin} is {len(title)} characters; "
+                f"Confluence allows at most {TITLE_MAX_LENGTH}: '{title[:60]}...'"
+            )
+    for title, origins in by_title.items():
+        if len(origins) > 1:
+            warnings.append(
+                f"{len(origins)} pages publish as '{title}' and will overwrite each other "
+                f"in Confluence: {', '.join(origins)}"
+            )
+    return warnings

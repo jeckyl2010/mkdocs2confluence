@@ -16,6 +16,7 @@ from mkdocs_to_confluence.publisher.planner import plan_publish
 from mkdocs_to_confluence.publisher.titles import (
     build_link_map,
     published_title,
+    title_warnings,
 )
 
 PREFIX = "Acme — "
@@ -244,6 +245,60 @@ def test_section_preview_links_to_section_index_file(tmp_path: Path, monkeypatch
     main(["preview", "--config", str(yml), "--section", "Guide", "--out", str(tmp_path / "site" / "toc.html")])
 
     assert 'href="index.html"' in (tmp_path / "site" / "setup.html").read_text(encoding="utf-8")
+
+
+# ── Title warnings ────────────────────────────────────────────────────────────
+
+
+def test_duplicate_final_titles_are_named_in_a_warning(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    nav = [
+        _section("Guide", _page(docs, "guide/setup.md", "Setup", level=1)),
+        _section("Admin", _page(docs, "admin/setup.md", "Setup", level=1)),
+    ]
+    warnings = title_warnings(nav, PREFIX)
+
+    assert len(warnings) == 1
+    assert "'Acme — Setup'" in warnings[0]
+    assert "guide/setup.md" in warnings[0] and "admin/setup.md" in warnings[0]
+
+
+def test_section_index_and_folder_titles_count_as_duplicates(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    nav = [
+        _section("Guide", _page(docs, "guide/index.md", "Overview", level=1)),
+        _section("Guide", _page(docs, "other/a.md", "A", level=1)),
+    ]
+    warnings = title_warnings(nav)
+
+    assert len(warnings) == 1
+    assert "guide/index.md" in warnings[0] and "section 'Guide'" in warnings[0]
+
+
+def test_icon_resolution_can_create_a_duplicate(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    nav = [_page(docs, "a.md", ":star: Top"), _page(docs, "b.md", "★ Top")]
+    assert len(title_warnings(nav)) == 1
+
+
+def test_overlong_title_warns(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    nav = [_page(docs, "a.md", "x" * 250)]
+    assert title_warnings(nav) == []
+    warnings = title_warnings(nav, PREFIX)
+    assert len(warnings) == 1 and "257 characters" in warnings[0]
+
+
+def test_plan_publish_prints_duplicate_warning_without_failing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = tmp_path / "docs"
+    nav = [_page(docs, "a.md", "Same"), _page(docs, "b.md", "Same")]
+
+    plan, _ = plan_publish(nav, _plan_client(), _config(docs), _conf(), space_id="42", quiet=True)
+
+    assert len(plan) == 2
+    assert "[warn] 2 pages publish as 'Same'" in capsys.readouterr().err
 
 
 # ── Migration: rename in place ────────────────────────────────────────────────
