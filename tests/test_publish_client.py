@@ -399,6 +399,15 @@ def test_find_page_uses_space_scoped_endpoint() -> None:
     assert "body-format" not in str(req.url)
 
 
+def test_find_folder_in_space_escapes_quotes_in_cql() -> None:
+    transport = _MockTransport(_json_response({"results": []}))
+    with ConfluenceClient(_make_config()) as client:
+        client._client = httpx.Client(transport=transport)  # type: ignore[assignment]
+        client.find_folder_in_space("42", 'Say "hi" \\ bye')
+    cql = transport.requests[0].url.params["cql"]
+    assert cql == 'type=folder AND title="Say \\"hi\\" \\\\ bye" AND space="TECH"'
+
+
 def test_find_page_returns_none_on_empty_results() -> None:
     payload = {"results": []}
     transport = _MockTransport(_json_response(payload))

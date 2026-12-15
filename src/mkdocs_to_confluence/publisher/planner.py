@@ -19,6 +19,7 @@ from mkdocs_to_confluence.publisher.titles import (
     build_link_map,
     find_section_index,
     published_title,
+    title_warnings,
 )
 
 if TYPE_CHECKING:
@@ -162,6 +163,8 @@ def plan_publish(
     all_nodes = full_nav_nodes if full_nav_nodes is not None else nav_nodes
     prefix = conf_config.title_prefix
     link_map = build_link_map(all_nodes, prefix)
+    for warning in title_warnings(all_nodes, prefix):
+        print(f"  [warn] {warning}", file=sys.stderr)
     if not quiet:
         print("Planning...")
     _plan_nodes(

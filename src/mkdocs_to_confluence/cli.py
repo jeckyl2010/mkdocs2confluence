@@ -594,9 +594,11 @@ def _cmd_publish(args: argparse.Namespace) -> None:
             detail = f"{child_count} direct children" if matched.is_section else "leaf page"
             print(f"Section matched: '{matched.title}' ({node_kind}, {detail})")
 
-        from mkdocs_to_confluence.publisher.titles import published_title
+        from mkdocs_to_confluence.publisher.titles import published_title, title_warnings
 
         prefix = conf_config.title_prefix
+        for warning in title_warnings(all_nav_nodes, prefix):
+            print(f"  [warn] {warning}", file=sys.stderr)
         final_titles = build_link_map(all_nav_nodes, prefix)
         pages = flat_pages(nav_nodes)
         print(f"Dry run: would publish {len(pages)} page(s) to {conf_config.base_url}")
