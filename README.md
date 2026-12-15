@@ -131,6 +131,7 @@ confluence:
   exclude_attachments: [.yml, .yaml] # default — linked files of these types are never uploaded
   children_macro: true               # default: true — child page list on section index pages
   math: code                         # "code" (default) | "kroki" — how pymdownx.arithmatex formulas render
+  title_prefix: "Acme — "            # optional, default "" — prepended to every published page title
   changelog: CHANGELOG.md           # optional: publish as a top-level "What's New" page
   exclude_properties:                # optional: front matter keys to hide from Page Properties
     - source_documents
@@ -146,6 +147,7 @@ confluence:
 `children_macro` (bool, default `true`) controls the native Children Display macro appended to section index pages (a nav section with an `index.md`). Set it to `false` to publish those pages without the auto-generated child page list; the change takes effect on the next publish.
 
 `math` (`code` or `kroki`, default `code`) applies when `markdown_extensions` enables `pymdownx.arithmatex`: `code` shows each formula as written, `kroki` renders it to an SVG through the Kroki server set by `mermaid_render` (so not with `mermaid_render: none`). See [Math](docs/features.md#math).
+`title_prefix` (string, default `""`) is prepended to every Confluence page and folder title, including the changelog page, so common titles such as `Getting Started` don't collide with other pages in a shared space (Confluence titles must be unique per space). The nav, `preview`, `pdf` and `--section` / `--page` keep using the plain nav titles; `publish --dry-run` shows the final titles. The value is used as written, so include your separator and trailing space. See [Title prefix](docs/commands.md#title-prefix-title_prefix) for how existing pages are renamed when you turn it on, and its limits.
 
 The `confluence:` block is also accepted under `extra:` for MkDocs strict-mode compatibility. The API token is read from `token:` in `mkdocs.yml`, then `CONFLUENCE_API_TOKEN`, then `MK2CONF_TOKEN`.
 

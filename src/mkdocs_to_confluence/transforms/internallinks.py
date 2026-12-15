@@ -21,27 +21,6 @@ from urllib.parse import unquote
 
 from mkdocs_to_confluence.ir.nodes import IRNode, LinkNode, walk
 from mkdocs_to_confluence.ir.treeutil import replace_nodes
-from mkdocs_to_confluence.loader.nav import NavNode, flat_pages
-
-
-def build_link_map(nav_nodes: list[NavNode]) -> dict[str, str]:
-    """Return a ``{docs_path: title}`` mapping for every page in the nav.
-
-    Parameters
-    ----------
-    nav_nodes:
-        Top-level nav nodes as returned by :func:`~loader.nav.resolve_nav`.
-
-    Returns
-    -------
-    dict[str, str]
-        Maps e.g. ``"guide/installation.md"`` → ``"Installation Guide"``.
-    """
-    return {
-        node.docs_path: node.title
-        for node in flat_pages(nav_nodes)
-        if node.docs_path is not None
-    }
 
 
 def resolve_internal_links(
@@ -56,7 +35,7 @@ def resolve_internal_links(
     nodes:
         Top-level IR nodes for the page being processed.
     link_map:
-        Mapping from ``docs_path`` to page title, built by :func:`build_link_map`.
+        Mapping from ``docs_path`` to Confluence page title.
     current_docs_path:
         The ``docs_path`` of the page being processed (e.g. ``"guide/setup.md"``).
         Used to resolve relative hrefs.

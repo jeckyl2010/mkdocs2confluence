@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -13,10 +13,13 @@ from mkdocs_to_confluence.loader.config import ConfluenceConfig, MkDocsConfig
 from mkdocs_to_confluence.loader.nav import NavNode
 from mkdocs_to_confluence.loader.page import PageLoadError
 from mkdocs_to_confluence.preprocess.frontmatter import _FRONT_MATTER_RE
-from mkdocs_to_confluence.preprocess.icons import strip_icon_shortcodes
 from mkdocs_to_confluence.publisher.digest import page_content_hash
 from mkdocs_to_confluence.publisher.models import PageAction
-from mkdocs_to_confluence.transforms.internallinks import build_link_map
+from mkdocs_to_confluence.publisher.titles import (
+    build_link_map,
+    find_section_index,
+    published_title,
+)
 
 if TYPE_CHECKING:
     from mkdocs_to_confluence.publisher.client import ConfluenceClient
@@ -39,12 +42,21 @@ def _extract_ready_flag(raw: str) -> bool | None:
     return bool(val)
 
 
-def _find_section_index(node: NavNode) -> NavNode | None:
-    """Return the first direct child whose docs_path ends with 'index.md'."""
-    for child in node.children:
-        if child.docs_path and child.docs_path.lower().endswith("index.md"):
-            return child
-    return None
+def _find_page_or_unprefixed(
+    client: ConfluenceClient, space_id: str, title: str, node: NavNode
+) -> dict[str, Any] | None:
+    """Return the page titled *title*, else mk2conf's page under the unprefixed title.
+
+    Before a page is first published under a new ``title_prefix`` it still
+    has the title without it; that page counts only when mk2conf manages it.
+    """
+    existing = client.find_page(space_id, title)
+    unprefixed = published_title(node.title)
+    if existing is None and unprefixed != title:
+        legacy = client.find_page(space_id, unprefixed)
+        if legacy is not None and client.is_managed(str(legacy["id"])):
+            return legacy
+    return existing
 
 
 def _plan_skipped_page_action(
@@ -60,7 +72,7 @@ def _plan_skipped_page_action(
     Carries the existing page's ID so ``--prune`` keeps it: the page is still
     in ``nav:``, only skipped (``ready: false`` or a load error).
     """
-    existing = client.find_page(space_id, title)
+    existing = _find_page_or_unprefixed(client, space_id, title, node)
     return PageAction(
         node=node,
         title=title,
@@ -147,10 +159,15 @@ def plan_publish(
     subset of the nav (e.g. ``--section``).
     """
     actions: list[PageAction] = []
-    link_map = build_link_map(full_nav_nodes if full_nav_nodes is not None else nav_nodes)
+    all_nodes = full_nav_nodes if full_nav_nodes is not None else nav_nodes
+    prefix = conf_config.title_prefix
+    link_map = build_link_map(all_nodes, prefix)
     if not quiet:
         print("Planning...")
-    _plan_nodes(nav_nodes, client, config, space_id, conf_config.parent_page_id, False, actions, link_map, quiet=quiet)
+    _plan_nodes(
+        nav_nodes, client, config, space_id, conf_config.parent_page_id, False, actions, link_map,
+        prefix=prefix, quiet=quiet,
+    )
     return actions, link_map
 
 
@@ -164,14 +181,13 @@ def _plan_nodes(
     actions: list[PageAction],
     link_map: dict[str, str] | None = None,
     *,
+    prefix: str = "",
     quiet: bool = False,
 ) -> None:
     for node in nodes:
-        # Strip icon shortcodes from titles — nav titles bypass the body
-        # preprocessor and raw shortcodes render as ??? in Confluence.
-        clean_title = strip_icon_shortcodes(node.title).strip()
+        clean_title = published_title(node.title, prefix)
         if node.is_section:
-            index_child = _find_section_index(node)
+            index_child = find_section_index(node)
             if index_child is not None:
                 # Section has an index.md — compile it as the section landing page
                 # (mirrors Material for MkDocs section index behaviour).
@@ -216,6 +232,7 @@ def _plan_nodes(
                             False,
                             actions,
                             link_map,
+                            prefix=prefix,
                             quiet=quiet,
                         )
                         continue
@@ -229,7 +246,7 @@ def _plan_nodes(
                 # A stand-in node (no children, no source file) neither
                 # re-parents the section's children nor enters the page map.
                 kept = _plan_skipped_page_action(
-                    NavNode(title=clean_title, docs_path=None, source_path=None, level=node.level),
+                    NavNode(title=node.title, docs_path=None, source_path=None, level=node.level),
                     client,
                     space_id=space_id,
                     title=clean_title,
@@ -256,7 +273,8 @@ def _plan_nodes(
             actions.append(page_action)
             # Children will be placed under this folder's ID (resolved at execute)
             _plan_nodes(
-                list(node.children), client, config, space_id, None, True, actions, link_map, quiet=quiet
+                list(node.children), client, config, space_id, None, True, actions, link_map,
+                prefix=prefix, quiet=quiet,
             )
         else:
             # Page node — read raw to check ready flag
